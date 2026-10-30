@@ -25,7 +25,9 @@ static int or1k_tap_mohor_init(struct or1k_jtag *jtag_info)
 	 */
 
 	/* Ensure TAP is reset - maybe not necessary*/
-	jtag_add_tlr();
+	int retval = jtag_execute_tlr();
+	if (retval != ERROR_OK)
+		return retval;
 
 	struct jtag_tap *tap = jtag_info->tap;
 	struct scan_field field;

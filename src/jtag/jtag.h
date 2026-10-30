@@ -385,6 +385,14 @@ typedef int (*jtag_callback_t)(jtag_callback_data_t data0,
  * Run a TAP_RESET reset where the end state is TAP_RESET,
  * regardless of the start state.
  */
+int jtag_execute_tlr(void);
+
+/* DANGER: jtag_add_tlr() synchronously emits an event while the TLR sequence
+ * (and eventual previous JTAG commands) is in the queue and not really sent
+ * to the device! Therefore any direct (non-queued) action in the post-reset
+ * event handler is processed *BEFORE* TLR reset instead of after it
+ *
+ * Use jtag_execute_tlr() instead */
 void jtag_add_tlr(void);
 
 /**

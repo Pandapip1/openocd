@@ -329,12 +329,12 @@ COMMAND_HANDLER(handle_xsvf_command)
 				 */
 				collecting_path = false;
 
-				if (path[0] == TAP_RESET)
-					jtag_add_tlr();
-				else
+				if (path[0] == TAP_RESET) {
+					result = jtag_execute_tlr();
+				} else {
 					jtag_add_pathmove(pathlen, path);
-
-				result = jtag_execute_queue();
+					result = jtag_execute_queue();
+				}
 				if (result != ERROR_OK) {
 					LOG_ERROR("XSVF: pathmove error %d", result);
 					do_abort = 1;

@@ -320,6 +320,7 @@ int svf_add_statemove(enum tap_state state_to)
 
 	/* when resetting, be paranoid and ignore current state */
 	if (state_to == TAP_RESET) {
+		LOG_WARNING("SVF: TAP state RESET (TLR) should not be used as runtest run or end state");
 		if (svf_nil)
 			return ERROR_OK;
 
@@ -509,7 +510,7 @@ COMMAND_HANDLER(handle_svf_command)
 
 	if (!svf_nil && !svf_noreset) {
 		/* TAP_RESET */
-		jtag_add_tlr();
+		jtag_execute_tlr();
 	}
 
 	if (tap) {
@@ -1535,8 +1536,16 @@ static int svf_run_command(struct command_context *cmd_ctx, char *cmd_str)
 						if (!svf_nil)
 							jtag_add_pathmove(i, path);
 					}
-					if (!svf_nil)
-						jtag_add_tlr();
+					if (!svf_nil) {
+						retval = jtag_execute_tlr();
+						if (retval != ERROR_OK)
+							return retval;
+					}
+					// the queue is flushed, do the rest - svf_check_tdo()
+					retval = svf_execute_tap();
+					if (retval != ERROR_OK)
+						return retval;
+
 					num_of_argu -= i + 1;
 					i = -1;
 				}
@@ -1563,7 +1572,17 @@ static int svf_run_command(struct command_context *cmd_ctx, char *cmd_str)
 		} else {
 			/* STATE stable_state */
 			state = tap_state_by_name(argus[1]);
-			if (svf_tap_state_is_stable(state)) {
+			if (state == TAP_RESET) {
+				if (!svf_nil) {
+					retval = jtag_execute_tlr();
+					if (retval != ERROR_OK)
+						return retval;
+				}
+				// the queue is flushed, do the rest - svf_check_tdo()
+				retval = svf_execute_tap();
+				if (retval != ERROR_OK)
+					return retval;
+			} else if (svf_tap_state_is_stable(state)) {
 				LOG_DEBUG("\tmove to %s by svf_add_statemove",
 						tap_state_name(state));
 				/* FIXME handle statemove failures */

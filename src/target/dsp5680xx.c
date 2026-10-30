@@ -28,17 +28,6 @@ static int dsp5680xx_execute_queue(void)
 	return jtag_execute_queue();
 }
 
-/**
- * Reset state machine
- */
-static int reset_jtag(void)
-{
-	int retval = jtag_add_statemove(TAP_RESET);
-	if (retval != ERROR_OK)
-		return retval;
-	return jtag_execute_queue();
-}
-
 static int dsp5680xx_drscan(struct target *target, uint8_t *d_in,
 			    uint8_t *d_out, int len)
 {
@@ -994,7 +983,7 @@ static int dsp5680xx_resume(struct target *target, bool current,
 		jtag_add_reset(0, 1);
 		jtag_add_sleep(TIME_DIV_FREESCALE * 200 * 1000);
 
-		retval = reset_jtag();
+		retval = jtag_execute_tlr();
 		if (retval != ERROR_OK) {
 			err_log(DSP5680XX_ERROR_JTAG_RESET,
 				  "Failed to reset JTAG state machine");
@@ -2137,7 +2126,7 @@ int dsp5680xx_f_unlock(struct target *target)
 	jtag_add_reset(0, 1);
 	jtag_add_sleep(TIME_DIV_FREESCALE * 200 * 1000);
 
-	retval = reset_jtag();
+	retval = jtag_execute_tlr();
 	if (retval != ERROR_OK) {
 		err_log(DSP5680XX_ERROR_JTAG_RESET,
 			  "Failed to reset JTAG state machine");
@@ -2184,7 +2173,7 @@ int dsp5680xx_f_unlock(struct target *target)
 	jtag_add_reset(0, 1);
 	jtag_add_sleep(TIME_DIV_FREESCALE * 200 * 1000);
 
-	retval = reset_jtag();
+	retval = jtag_execute_tlr();
 	if (retval != ERROR_OK) {
 		err_log(DSP5680XX_ERROR_JTAG_RESET,
 			  "Failed to reset JTAG state machine");
@@ -2228,7 +2217,7 @@ int dsp5680xx_f_lock(struct target *target)
 	jtag_add_reset(0, 1);
 	jtag_add_sleep(TIME_DIV_FREESCALE * 200 * 1000);
 
-	retval = reset_jtag();
+	retval = jtag_execute_tlr();
 	if (retval != ERROR_OK) {
 		err_log(DSP5680XX_ERROR_JTAG_RESET,
 			  "Failed to reset JTAG state machine");

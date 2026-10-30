@@ -151,9 +151,11 @@ static int efinix_load(struct pld_device *pld_device, const char *filename)
 		return ERROR_FAIL;
 	struct jtag_tap *tap = efinix_info->tap;
 
-	jtag_add_tlr();
+	int retval = jtag_execute_tlr();
+	if (retval != ERROR_OK)
+		return retval;
 
-	int retval = efinix_set_instr(tap, PROGRAM);
+	retval = efinix_set_instr(tap, PROGRAM);
 	if (retval != ERROR_OK)
 		return retval;
 	jtag_add_runtest(RUNTEST_START_CYCLES, TAP_IDLE);

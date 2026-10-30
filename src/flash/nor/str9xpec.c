@@ -1081,14 +1081,13 @@ COMMAND_HANDLER(str9xpec_handle_flash_disable_turbo_command)
 
 	/* exit turbo mode via RESET */
 	str9xpec_set_instr(tap, ISC_NOOP, TAP_IDLE);
-	jtag_add_tlr();
-	jtag_execute_queue();
+	retval = jtag_execute_tlr();
 
 	/* restore previous scan chain */
 	if (tap->next_tap)
 		tap->next_tap->enabled = 1;
 
-	return ERROR_OK;
+	return retval;
 }
 
 static const struct command_registration str9xpec_config_command_handlers[] = {

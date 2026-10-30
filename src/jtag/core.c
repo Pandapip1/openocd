@@ -462,6 +462,26 @@ void jtag_add_plain_dr_scan(int num_bits, const uint8_t *out_bits, uint8_t *in_b
 	jtag_set_error(retval);
 }
 
+int jtag_execute_tlr(void)
+{
+	jtag_prelude(TAP_RESET);
+	jtag_set_error(interface_jtag_add_tlr());
+
+	int retval = jtag_execute_queue();
+
+	/* NOTE: order here matches TRST path in jtag_add_reset() */
+	jtag_call_event_callbacks(JTAG_TRST_ASSERTED);
+	jtag_notify_event(JTAG_TRST_ASSERTED);
+
+	return retval;
+}
+
+/* DANGER: jtag_add_tlr() synchronously emits an event while the TLR sequence
+ * (and eventual previous JTAG commands) is in the queue and not really sent
+ * to the device! Therefore any direct (non-queued) action in the post-reset
+ * event handler is processed *BEFORE* TLR reset instead of after it
+ *
+ * Use jtag_execute_tlr() instead */
 void jtag_add_tlr(void)
 {
 	jtag_prelude(TAP_RESET);
@@ -551,12 +571,14 @@ int jtag_add_statemove(enum tap_state goal_state)
 	/* If goal is RESET, be paranoid and force that that transition
 	 * (e.g. five TCK cycles, TMS high).  Else trust "cur_state".
 	 */
-	if (goal_state == TAP_RESET)
+	if (goal_state == TAP_RESET) {
+		LOG_WARNING("%s should not be used to reset TAP. Use jtag_execute_tlr() instead",
+					 __func__);
 		jtag_add_tlr();
-	else if (goal_state == cur_state)
-		/* nothing to do */;
+	} else if (goal_state == cur_state) {
+		; /* nothing to do */
 
-	else if (tap_is_state_stable(cur_state) && tap_is_state_stable(goal_state)) {
+	} else if (tap_is_state_stable(cur_state) && tap_is_state_stable(goal_state)) {
 		unsigned int tms_bits  = tap_get_tms_path(cur_state, goal_state);
 		unsigned int tms_count = tap_get_tms_path_len(cur_state, goal_state);
 		enum tap_state moves[8];
@@ -725,7 +747,7 @@ static void legacy_jtag_add_reset(int req_tlr_or_trst, int req_srst)
 	 */
 	if (trst_with_tlr) {
 		LOG_DEBUG("JTAG reset with TLR instead of TRST");
-		jtag_add_tlr();
+		jtag_execute_tlr();
 
 	} else if (jtag_trst != new_trst) {
 		jtag_trst = new_trst;
@@ -742,7 +764,7 @@ static void legacy_jtag_add_reset(int req_tlr_or_trst, int req_srst)
 			/* We just asserted nTRST, so we're now in TAP_RESET.
 			 * Inform possible listeners about this, now that
 			 * JTAG instructions and data can be shifted.  This
-			 * sequence must match jtag_add_tlr().
+			 * sequence must match jtag_execute_tlr().
 			 */
 			jtag_call_event_callbacks(JTAG_TRST_ASSERTED);
 			jtag_notify_event(JTAG_TRST_ASSERTED);
@@ -837,8 +859,7 @@ void jtag_add_reset(int req_tlr_or_trst, int req_srst)
 	 */
 	if (trst_with_tlr) {
 		LOG_DEBUG("JTAG reset with TLR instead of TRST");
-		jtag_add_tlr();
-		jtag_execute_queue();
+		jtag_execute_tlr();
 
 	} else if (jtag_trst != new_trst) {
 		jtag_trst = new_trst;
@@ -855,7 +876,7 @@ void jtag_add_reset(int req_tlr_or_trst, int req_srst)
 			/* We just asserted nTRST, so we're now in TAP_RESET.
 			 * Inform possible listeners about this, now that
 			 * JTAG instructions and data can be shifted.  This
-			 * sequence must match jtag_add_tlr().
+			 * sequence must match jtag_execute_tlr().
 			 */
 			jtag_call_event_callbacks(JTAG_TRST_ASSERTED);
 			jtag_notify_event(JTAG_TRST_ASSERTED);
@@ -1090,7 +1111,6 @@ static int jtag_examine_chain_execute(uint8_t *idcode_buffer, unsigned int num_i
 		buf_set_u32(idcode_buffer, i * 32, 32, END_OF_CHAIN_FLAG);
 
 	jtag_add_plain_dr_scan(field.num_bits, field.out_value, field.in_value, TAP_DRPAUSE);
-	jtag_add_tlr();
 	return jtag_execute_queue();
 }
 
@@ -1314,7 +1334,10 @@ static int jtag_examine_chain(void)
 	 */
 out:
 	free(idcode_buffer);
-	return retval;
+
+	int retval2 = jtag_execute_tlr();
+
+	return (retval != ERROR_OK) ? retval : retval2;
 }
 
 /*
@@ -1432,10 +1455,9 @@ static int jtag_validate_ircapture(void)
 
 done:
 	free(ir_test);
-	if (retval != ERROR_OK) {
-		jtag_add_tlr();
-		jtag_execute_queue();
-	}
+	if (retval != ERROR_OK)
+		jtag_execute_tlr();
+
 	return retval;
 }
 
@@ -1522,8 +1544,7 @@ int jtag_init_inner(struct command_context *cmd_ctx)
 		/* REVISIT default clock will often be too fast ... */
 	}
 
-	jtag_add_tlr();
-	retval = jtag_execute_queue();
+	retval = jtag_execute_tlr();
 	if (retval != ERROR_OK)
 		return retval;
 

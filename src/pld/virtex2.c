@@ -121,14 +121,16 @@ static int virtex2_read_stat(struct pld_device *pld_device, uint32_t *status)
 {
 	uint32_t data[5];
 
-	jtag_add_tlr();
+	int retval = jtag_execute_tlr();
+	if (retval != ERROR_OK)
+		return retval;
 
 	data[0] = 0xaa995566;	/* synch word */
 	data[1] = 0x2800E001;	/* Type 1, read, address 7, 1 word */
 	data[2] = 0x20000000;	/* NOOP (Type 1, read, address 0, 0 words */
 	data[3] = 0x20000000;	/* NOOP */
 	data[4] = 0x20000000;	/* NOOP */
-	int retval = virtex2_send_32(pld_device, 5, data);
+	retval = virtex2_send_32(pld_device, 5, data);
 	if (retval != ERROR_OK)
 		return retval;
 
@@ -196,9 +198,10 @@ static int virtex2_load_prepare(struct pld_device *pld_device)
 static int virtex2_load_cleanup(struct pld_device *pld_device)
 {
 	struct virtex2_pld_device *virtex2_info = pld_device->driver_priv;
-	int retval;
 
-	jtag_add_tlr();
+	int retval = jtag_execute_tlr();
+	if (retval != ERROR_OK)
+		return retval;
 
 	if (!(virtex2_info->no_jstart)) {
 		retval = virtex2_set_instr(virtex2_info->tap, virtex2_info->command_set.jstart);

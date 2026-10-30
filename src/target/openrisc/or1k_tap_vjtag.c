@@ -84,7 +84,10 @@ static int or1k_tap_vjtag_init(struct or1k_jtag *jtag_info)
 	 */
 
 	/* Ensure TAP is reset - maybe not necessary*/
-	jtag_add_tlr();
+	int retval = jtag_execute_tlr();
+	if (retval != ERROR_OK)
+		return retval;
+
 
 	/* You can use a custom JTAG controller to discover transactions
 	 * necessary to enumerate all Virtual JTAG megafunction instances
@@ -181,7 +184,7 @@ static int or1k_tap_vjtag_init(struct or1k_jtag *jtag_info)
 	field.in_value = NULL;
 	jtag_add_ir_scan(tap, &field, TAP_IDLE);
 
-	int retval = jtag_execute_queue();
+	retval = jtag_execute_queue();
 	if (retval != ERROR_OK)
 		return retval;
 

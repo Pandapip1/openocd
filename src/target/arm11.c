@@ -760,7 +760,9 @@ static int arm11_deassert_reset(struct target *target)
 	 * SRST-only reset seems to be problematic for other reasons.
 	 * (Secure boot sequences being one likelihood!)
 	 */
-	jtag_add_tlr();
+	retval = jtag_execute_tlr();
+	if (retval != ERROR_OK)
+		return retval;
 
 	CHECK_RETVAL(arm11_poll(target));
 
