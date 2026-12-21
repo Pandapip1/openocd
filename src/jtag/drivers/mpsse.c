@@ -73,6 +73,8 @@ struct mpsse_ctx {
 	unsigned int read_chunk_size;
 	struct bit_copy_queue read_queue;
 	int retval;
+	unsigned int frequency;
+	uint64_t clock_count;
 };
 
 static void mpsse_purge(struct mpsse_ctx *ctx);
@@ -429,6 +431,7 @@ static void mpsse_purge(struct mpsse_ctx *ctx)
 	LOG_DEBUG("-");
 	ctx->write_count = 0;
 	ctx->read_count = 0;
+	ctx->clock_count = 0;
 	ctx->retval = ERROR_OK;
 	bit_copy_discard(&ctx->read_queue);
 	err = libusb_control_transfer(ctx->usb_dev, FTDI_DEVICE_OUT_REQTYPE, SIO_RESET_REQUEST,
@@ -539,6 +542,7 @@ void mpsse_clock_data(struct mpsse_ctx *ctx, const uint8_t *out, unsigned int ou
 				in_offset += buffer_add_read(ctx, in, in_offset, length, 8 - length);
 			if (!out && !in)
 				buffer_write_byte(ctx, 0x00);
+			ctx->clock_count += length;
 			length = 0;
 		} else {
 			/* Byte transfer */
@@ -571,6 +575,7 @@ void mpsse_clock_data(struct mpsse_ctx *ctx, const uint8_t *out, unsigned int ou
 				if (!out && !in)
 					for (unsigned int n = 0; n < this_bytes; n++)
 						buffer_write_byte(ctx, 0x00);
+				ctx->clock_count += this_bytes * 8;
 				length -= this_bytes * 8;
 			}
 		}
@@ -632,6 +637,7 @@ void mpsse_clock_tms_cs(struct mpsse_ctx *ctx, const uint8_t *out, unsigned int 
 						in_offset,
 						this_bits,
 						8 - this_bits);
+			ctx->clock_count += this_bits;
 			length -= this_bits;
 		}
 	}
@@ -786,8 +792,10 @@ int mpsse_set_frequency(struct mpsse_ctx *ctx, int frequency)
 	assert(frequency >= 0);
 	int base_clock;
 
-	if (frequency == 0)
+	if (frequency == 0) {
+		ctx->frequency = 0;
 		return mpsse_rtck_config(ctx, true);
+	}
 
 	mpsse_rtck_config(ctx, false); /* just try */
 
@@ -807,6 +815,7 @@ int mpsse_set_frequency(struct mpsse_ctx *ctx, int frequency)
 
 	frequency = base_clock / 2 / (1 + divisor);
 	LOG_DEBUG("actually %d Hz", frequency);
+	ctx->frequency = frequency;
 
 	return frequency;
 }
@@ -815,7 +824,9 @@ int mpsse_set_frequency(struct mpsse_ctx *ctx, int frequency)
 struct transfer_result {
 	struct mpsse_ctx *ctx;
 	bool done;
+	bool stop;
 	unsigned int transferred;
+	enum libusb_transfer_status status;
 };
 
 static LIBUSB_CALL void read_cb(struct libusb_transfer *transfer)
@@ -851,6 +862,14 @@ static LIBUSB_CALL void read_cb(struct libusb_transfer *transfer)
 	LOG_DEBUG_IO("raw chunk %d, transferred %d of %d", transfer->actual_length, res->transferred,
 		ctx->read_count);
 
+	if (transfer->status != LIBUSB_TRANSFER_COMPLETED) {
+		res->status = transfer->status;
+		res->done = true;
+	}
+
+	if (res->stop)
+		res->done = true;
+
 	if (!res->done)
 		if (libusb_submit_transfer(transfer) != LIBUSB_SUCCESS)
 			res->done = true;
@@ -867,9 +886,12 @@ static LIBUSB_CALL void write_cb(struct libusb_transfer *transfer)
 
 	DEBUG_PRINT_BUF(transfer->buffer, transfer->actual_length);
 
-	if (res->transferred == ctx->write_count)
+	if (transfer->status != LIBUSB_TRANSFER_COMPLETED) {
+		res->status = transfer->status;
 		res->done = true;
-	else {
+	} else if (res->stop || res->transferred == ctx->write_count) {
+		res->done = true;
+	} else {
 		transfer->length = ctx->write_count - res->transferred;
 		transfer->buffer = ctx->write_buffer + res->transferred;
 		if (libusb_submit_transfer(transfer) != LIBUSB_SUCCESS)
@@ -895,8 +917,13 @@ int mpsse_flush(struct mpsse_ctx *ctx)
 	if (ctx->write_count == 0)
 		return retval;
 
+	int64_t watchdog = ctx->usb_read_timeout;
+	if (ctx->frequency)
+		watchdog += DIV_ROUND_UP(ctx->clock_count * 1000, ctx->frequency);
+	bool timed_out = false;
+
 	struct libusb_transfer *read_transfer = NULL;
-	struct transfer_result read_result = { .ctx = ctx, .done = true };
+	struct transfer_result read_result = { .ctx = ctx, .done = true, .status = LIBUSB_TRANSFER_COMPLETED };
 	if (ctx->read_count) {
 		buffer_write_byte(ctx, 0x87); /* SEND_IMMEDIATE */
 		read_result.done = false;
@@ -904,7 +931,7 @@ int mpsse_flush(struct mpsse_ctx *ctx)
 		   immediately after processing the MPSSE commands in the write transaction */
 	}
 
-	struct transfer_result write_result = { .ctx = ctx, .done = false };
+	struct transfer_result write_result = { .ctx = ctx, .done = false, .status = LIBUSB_TRANSFER_COMPLETED };
 	struct libusb_transfer *write_transfer = libusb_alloc_transfer(0);
 	libusb_fill_bulk_transfer(write_transfer, ctx->usb_dev, ctx->out_ep, ctx->write_buffer,
 		ctx->write_count, write_cb, &write_result, ctx->usb_write_timeout);
@@ -925,6 +952,8 @@ int mpsse_flush(struct mpsse_ctx *ctx)
 	/* Polling loop, more or less taken from libftdi */
 	int64_t start = timeval_ms();
 	int64_t warn_after = 2000;
+	int64_t last_progress = start;
+	unsigned int progress = 0;
 	while (!write_result.done || !read_result.done) {
 		struct timeval timeout_usb;
 
@@ -941,6 +970,20 @@ int mpsse_flush(struct mpsse_ctx *ctx)
 			warn_after *= 2;
 		}
 
+		if (write_result.transferred + read_result.transferred != progress) {
+			progress = write_result.transferred + read_result.transferred;
+			last_progress = now;
+		}
+
+		if (!timed_out && now - last_progress > watchdog) {
+			timed_out = true;
+			write_result.stop = true;
+			read_result.stop = true;
+			libusb_cancel_transfer(write_transfer);
+			if (read_transfer)
+				libusb_cancel_transfer(read_transfer);
+		}
+
 		if (retval == LIBUSB_ERROR_INTERRUPTED)
 			continue;
 
@@ -952,26 +995,40 @@ int mpsse_flush(struct mpsse_ctx *ctx)
 	}
 
 error_check:
-	if (retval != LIBUSB_SUCCESS) {
+	if (timed_out) {
+		if (ctx->frequency)
+			LOG_ERROR("ftdi device made no progress for %" PRId64 " ms (%" PRIu64 " clocks queued at %u Hz): "
+				"sent %u of %u bytes, received %u of %u bytes", watchdog, ctx->clock_count, ctx->frequency,
+				write_result.transferred, ctx->write_count, read_result.transferred, ctx->read_count);
+		else
+			LOG_ERROR("ftdi device made no progress for %" PRId64 " ms under adaptive clocking: "
+				"sent %u of %u bytes, received %u of %u bytes", watchdog,
+				write_result.transferred, ctx->write_count, read_result.transferred, ctx->read_count);
+		retval = ERROR_TIMEOUT_REACHED;
+	} else if (retval != LIBUSB_SUCCESS) {
 		LOG_ERROR("libusb_handle_events() failed with %s", libusb_error_name(retval));
 		retval = ERROR_FAIL;
 	} else if (write_result.transferred < ctx->write_count) {
-		LOG_ERROR("ftdi device did not accept all data: %d, tried %d",
+		LOG_ERROR("ftdi device did not accept all data: %d, tried %d (transfer status %d)",
 			write_result.transferred,
-			ctx->write_count);
+			ctx->write_count,
+			write_result.status);
 		retval = ERROR_FAIL;
 	} else if (read_result.transferred < ctx->read_count) {
-		LOG_ERROR("ftdi device did not return all data: %d, expected %d",
+		LOG_ERROR("ftdi device did not return all data: %d, expected %d (transfer status %d)",
 			read_result.transferred,
-			ctx->read_count);
+			ctx->read_count,
+			read_result.status);
 		retval = ERROR_FAIL;
 	} else if (ctx->read_count) {
 		ctx->write_count = 0;
 		ctx->read_count = 0;
+		ctx->clock_count = 0;
 		bit_copy_execute(&ctx->read_queue);
 		retval = ERROR_OK;
 	} else {
 		ctx->write_count = 0;
+		ctx->clock_count = 0;
 		bit_copy_discard(&ctx->read_queue);
 		retval = ERROR_OK;
 	}
