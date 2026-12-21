@@ -816,6 +816,7 @@ struct transfer_result {
 	struct mpsse_ctx *ctx;
 	bool done;
 	unsigned int transferred;
+	enum libusb_transfer_status status;
 };
 
 static LIBUSB_CALL void read_cb(struct libusb_transfer *transfer)
@@ -851,6 +852,11 @@ static LIBUSB_CALL void read_cb(struct libusb_transfer *transfer)
 	LOG_DEBUG_IO("raw chunk %d, transferred %d of %d", transfer->actual_length, res->transferred,
 		ctx->read_count);
 
+	if (transfer->status != LIBUSB_TRANSFER_COMPLETED) {
+		res->status = transfer->status;
+		res->done = true;
+	}
+
 	if (!res->done)
 		if (libusb_submit_transfer(transfer) != LIBUSB_SUCCESS)
 			res->done = true;
@@ -867,9 +873,12 @@ static LIBUSB_CALL void write_cb(struct libusb_transfer *transfer)
 
 	DEBUG_PRINT_BUF(transfer->buffer, transfer->actual_length);
 
-	if (res->transferred == ctx->write_count)
+	if (transfer->status != LIBUSB_TRANSFER_COMPLETED) {
+		res->status = transfer->status;
 		res->done = true;
-	else {
+	} else if (res->transferred == ctx->write_count) {
+		res->done = true;
+	} else {
 		transfer->length = ctx->write_count - res->transferred;
 		transfer->buffer = ctx->write_buffer + res->transferred;
 		if (libusb_submit_transfer(transfer) != LIBUSB_SUCCESS)
@@ -896,7 +905,7 @@ int mpsse_flush(struct mpsse_ctx *ctx)
 		return retval;
 
 	struct libusb_transfer *read_transfer = NULL;
-	struct transfer_result read_result = { .ctx = ctx, .done = true };
+	struct transfer_result read_result = { .ctx = ctx, .done = true, .status = LIBUSB_TRANSFER_COMPLETED };
 	if (ctx->read_count) {
 		buffer_write_byte(ctx, 0x87); /* SEND_IMMEDIATE */
 		read_result.done = false;
@@ -904,7 +913,7 @@ int mpsse_flush(struct mpsse_ctx *ctx)
 		   immediately after processing the MPSSE commands in the write transaction */
 	}
 
-	struct transfer_result write_result = { .ctx = ctx, .done = false };
+	struct transfer_result write_result = { .ctx = ctx, .done = false, .status = LIBUSB_TRANSFER_COMPLETED };
 	struct libusb_transfer *write_transfer = libusb_alloc_transfer(0);
 	libusb_fill_bulk_transfer(write_transfer, ctx->usb_dev, ctx->out_ep, ctx->write_buffer,
 		ctx->write_count, write_cb, &write_result, ctx->usb_write_timeout);
@@ -956,14 +965,16 @@ error_check:
 		LOG_ERROR("libusb_handle_events() failed with %s", libusb_error_name(retval));
 		retval = ERROR_FAIL;
 	} else if (write_result.transferred < ctx->write_count) {
-		LOG_ERROR("ftdi device did not accept all data: %d, tried %d",
+		LOG_ERROR("ftdi device did not accept all data: %d, tried %d (transfer status %d)",
 			write_result.transferred,
-			ctx->write_count);
+			ctx->write_count,
+			write_result.status);
 		retval = ERROR_FAIL;
 	} else if (read_result.transferred < ctx->read_count) {
-		LOG_ERROR("ftdi device did not return all data: %d, expected %d",
+		LOG_ERROR("ftdi device did not return all data: %d, expected %d (transfer status %d)",
 			read_result.transferred,
-			ctx->read_count);
+			ctx->read_count,
+			read_result.status);
 		retval = ERROR_FAIL;
 	} else if (ctx->read_count) {
 		ctx->write_count = 0;

@@ -66,6 +66,7 @@ static struct {
 	bool gone;
 	enum sim_event event;
 	unsigned int polls;
+	int64_t read_submitted_ms;
 } sim;
 
 static void sim_reset(enum sim_event event)
@@ -87,10 +88,12 @@ int libusb_submit_transfer(struct libusb_transfer *transfer)
 	if (sim.gone)
 		return LIBUSB_ERROR_NO_DEVICE;
 
-	if (transfer->endpoint & LIBUSB_ENDPOINT_IN)
+	if (transfer->endpoint & LIBUSB_ENDPOINT_IN) {
 		sim.read_transfer = transfer;
-	else
+		sim.read_submitted_ms = sim_now_ms;
+	} else {
 		sim.write_transfer = transfer;
+	}
 	return LIBUSB_SUCCESS;
 }
 
@@ -104,10 +107,10 @@ int libusb_cancel_transfer(struct libusb_transfer *transfer)
 }
 
 /*
- * The device accepts every write at once and never answers a read. Time
- * passes in steps of SIM_STEP_MS. A transfer that was cancelled is reported
- * as cancelled. After an event error the device is gone and takes no
- * more transfers.
+ * The device accepts every write at once and never answers a read, which
+ * times out after the timeout of its transfer. Time passes in steps of
+ * SIM_STEP_MS. A transfer that was cancelled is reported as cancelled. After
+ * an event error the device is gone and takes no more transfers.
  */
 int libusb_handle_events_timeout_completed(libusb_context *ctx, struct timeval *tv, int *completed)
 {
@@ -141,6 +144,11 @@ int libusb_handle_events_timeout_completed(libusb_context *ctx, struct timeval *
 	if (t && sim.cancelled_read) {
 		sim.read_transfer = NULL;
 		t->status = LIBUSB_TRANSFER_CANCELLED;
+		t->actual_length = 0;
+		t->callback(t);
+	} else if (t && sim_now_ms - sim.read_submitted_ms >= t->timeout) {
+		sim.read_transfer = NULL;
+		t->status = LIBUSB_TRANSFER_TIMED_OUT;
 		t->actual_length = 0;
 		t->callback(t);
 	}
@@ -230,9 +238,36 @@ static void test_flush_failure_inside_a_command(void)
 	ctx_free(ctx);
 }
 
+#define STALL_CLOCKS		2000
+#define STALL_BYTES		(STALL_CLOCKS / CHAR_BIT)
+
+/* A read that never completes fails the flush when its transfer times out. */
+static void test_stalled_read_times_out(void)
+{
+	struct mpsse_ctx *ctx = ctx_new(LARGE_BUFFER_SIZE, READ_TIMEOUT_MS);
+	uint8_t out[STALL_BYTES] = { 0 };
+	uint8_t in[STALL_BYTES];
+
+	sim_reset(SIM_NONE);
+	mpsse_clock_data(ctx, out, 0, in, 0, STALL_CLOCKS, 0);
+	CHECK(ctx->retval == ERROR_OK, "queueing failed");
+
+	int64_t start = timeval_ms();
+	int retval = mpsse_flush(ctx);
+	int64_t elapsed = timeval_ms() - start;
+
+	CHECK(retval == ERROR_FAIL, "flush returned %d", retval);
+	CHECK(elapsed == READ_TIMEOUT_MS, "failed after %" PRId64 " ms, expected %d ms",
+		elapsed, READ_TIMEOUT_MS);
+	CHECK(ctx->write_count == 0 && ctx->read_count == 0, "buffers not purged");
+
+	ctx_free(ctx);
+}
+
 int main(void)
 {
 	test_flush_failure_inside_a_command();
+	test_stalled_read_times_out();
 
 	if (failures)
 		return EXIT_FAILURE;
