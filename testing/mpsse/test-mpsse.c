@@ -230,9 +230,69 @@ static void test_flush_failure_inside_a_command(void)
 	ctx_free(ctx);
 }
 
+/*
+ * The device takes the write and never answers the read. The flush gives
+ * up after the read timeout plus the time the queued clocks take at the
+ * configured frequency, or after the read timeout alone when the frequency
+ * is not known (adaptive clocking).
+ */
+#define STALL_CLOCKS		2000
+#define STALL_BYTES		(STALL_CLOCKS / CHAR_BIT)
+#define STALL_FREQUENCY_HZ	10000
+#define MS_PER_S		1000
+
+/*
+ * Polls from the start of the flush to its end, besides the time allowed:
+ * the first poll completes the write, which counts as progress, the watchdog
+ * fires at the first poll after more than the allowed time, and the next poll
+ * reports the cancelled transfers.
+ */
+#define WATCHDOG_POLLS		3
+
+static void stalled_flush(int frequency, int64_t expected_ms)
+{
+	struct mpsse_ctx *ctx = ctx_new(LARGE_BUFFER_SIZE, READ_TIMEOUT_MS);
+	uint8_t out[STALL_BYTES] = { 0 };
+	uint8_t in[STALL_BYTES];
+
+	sim_reset(SIM_NONE);
+	int actual = mpsse_set_frequency(ctx, frequency);
+	CHECK(actual >= 0, "frequency %d not accepted", frequency);
+	mpsse_clock_data(ctx, out, 0, in, 0, STALL_CLOCKS, 0);
+	CHECK(ctx->retval == ERROR_OK, "queueing failed");
+
+	if (frequency)
+		expected_ms += STALL_CLOCKS * MS_PER_S / actual;
+	expected_ms += WATCHDOG_POLLS * SIM_STEP_MS;
+
+	int64_t start = timeval_ms();
+	int retval = mpsse_flush(ctx);
+	int64_t elapsed = timeval_ms() - start;
+
+	CHECK(retval == ERROR_TIMEOUT_REACHED, "flush returned %d", retval);
+	CHECK(elapsed == expected_ms,
+		"gave up after %" PRId64 " ms at %d Hz, expected %" PRId64 " ms",
+		elapsed, frequency, expected_ms);
+	CHECK(ctx->write_count == 0 && ctx->read_count == 0, "buffers not purged");
+
+	ctx_free(ctx);
+}
+
+static void test_stalled_flush_at_fixed_frequency(void)
+{
+	stalled_flush(STALL_FREQUENCY_HZ, READ_TIMEOUT_MS);
+}
+
+static void test_stalled_flush_with_adaptive_clocking(void)
+{
+	stalled_flush(0, READ_TIMEOUT_MS);
+}
+
 int main(void)
 {
 	test_flush_failure_inside_a_command();
+	test_stalled_flush_at_fixed_frequency();
+	test_stalled_flush_with_adaptive_clocking();
 
 	if (failures)
 		return EXIT_FAILURE;
