@@ -799,6 +799,7 @@ AC_SUBST(EXTRA_DIST_NEWS, ["$(echo $srcdir/NEWS-*)"])
 AC_CONFIG_FILES([
   Makefile \
   testing/Makefile \
+  testing/mpsse/Makefile \
   testing/tcl_commands/Makefile
 ])
 AC_OUTPUT
