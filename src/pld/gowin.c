@@ -408,7 +408,7 @@ static int gowin_load_to_sram(struct pld_device *pld_device, const char *filenam
 	struct scan_field field;
 	field.num_bits = bit_file.raw_file.length * 8;
 	field.out_value = bit_file.raw_file.data;
-	field.in_value = bit_file.raw_file.data;
+	field.in_value = NULL;
 	jtag_add_dr_scan(gowin_info->tap, 1, &field, TAP_IDLE);
 	jtag_add_runtest(3, TAP_IDLE);
 
