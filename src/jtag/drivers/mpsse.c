@@ -523,8 +523,11 @@ void mpsse_clock_data(struct mpsse_ctx *ctx, const uint8_t *out, unsigned int ou
 	while (length > 0) {
 		/* Guarantee buffer space enough for a minimum size transfer */
 		if (buffer_write_space(ctx) + (length < 8) < (out || (!out && !in) ? 4 : 3)
-				|| (in && buffer_read_space(ctx) < 1))
+				|| (in && buffer_read_space(ctx) < 1)) {
 			ctx->retval = mpsse_flush(ctx);
+			if (ctx->retval != ERROR_OK)
+				return;
+		}
 
 		if (length < 8) {
 			/* Transfer remaining bits in bit mode */
@@ -597,8 +600,11 @@ void mpsse_clock_tms_cs(struct mpsse_ctx *ctx, const uint8_t *out, unsigned int 
 
 	while (length > 0) {
 		/* Guarantee buffer space enough for a minimum size transfer */
-		if (buffer_write_space(ctx) < 3 || (in && buffer_read_space(ctx) < 1))
+		if (buffer_write_space(ctx) < 3 || (in && buffer_read_space(ctx) < 1)) {
 			ctx->retval = mpsse_flush(ctx);
+			if (ctx->retval != ERROR_OK)
+				return;
+		}
 
 		/* Byte transfer */
 		unsigned int this_bits = length;
@@ -640,8 +646,11 @@ void mpsse_set_data_bits_low_byte(struct mpsse_ctx *ctx, uint8_t data, uint8_t d
 		return;
 	}
 
-	if (buffer_write_space(ctx) < 3)
+	if (buffer_write_space(ctx) < 3) {
 		ctx->retval = mpsse_flush(ctx);
+		if (ctx->retval != ERROR_OK)
+			return;
+	}
 
 	buffer_write_byte(ctx, 0x80);
 	buffer_write_byte(ctx, data);
@@ -657,8 +666,11 @@ void mpsse_set_data_bits_high_byte(struct mpsse_ctx *ctx, uint8_t data, uint8_t 
 		return;
 	}
 
-	if (buffer_write_space(ctx) < 3)
+	if (buffer_write_space(ctx) < 3) {
 		ctx->retval = mpsse_flush(ctx);
+		if (ctx->retval != ERROR_OK)
+			return;
+	}
 
 	buffer_write_byte(ctx, 0x82);
 	buffer_write_byte(ctx, data);
@@ -674,8 +686,11 @@ void mpsse_read_data_bits_low_byte(struct mpsse_ctx *ctx, uint8_t *data)
 		return;
 	}
 
-	if (buffer_write_space(ctx) < 1 || buffer_read_space(ctx) < 1)
+	if (buffer_write_space(ctx) < 1 || buffer_read_space(ctx) < 1) {
 		ctx->retval = mpsse_flush(ctx);
+		if (ctx->retval != ERROR_OK)
+			return;
+	}
 
 	buffer_write_byte(ctx, 0x81);
 	buffer_add_read(ctx, data, 0, 8, 0);
@@ -690,8 +705,11 @@ void mpsse_read_data_bits_high_byte(struct mpsse_ctx *ctx, uint8_t *data)
 		return;
 	}
 
-	if (buffer_write_space(ctx) < 1 || buffer_read_space(ctx) < 1)
+	if (buffer_write_space(ctx) < 1 || buffer_read_space(ctx) < 1) {
 		ctx->retval = mpsse_flush(ctx);
+		if (ctx->retval != ERROR_OK)
+			return;
+	}
 
 	buffer_write_byte(ctx, 0x83);
 	buffer_add_read(ctx, data, 0, 8, 0);
@@ -705,8 +723,11 @@ static void single_byte_boolean_helper(struct mpsse_ctx *ctx, bool var, uint8_t 
 		return;
 	}
 
-	if (buffer_write_space(ctx) < 1)
+	if (buffer_write_space(ctx) < 1) {
 		ctx->retval = mpsse_flush(ctx);
+		if (ctx->retval != ERROR_OK)
+			return;
+	}
 
 	buffer_write_byte(ctx, var ? val_if_true : val_if_false);
 }
@@ -726,8 +747,11 @@ static void mpsse_set_divisor(struct mpsse_ctx *ctx, uint16_t divisor)
 		return;
 	}
 
-	if (buffer_write_space(ctx) < 3)
+	if (buffer_write_space(ctx) < 3) {
 		ctx->retval = mpsse_flush(ctx);
+		if (ctx->retval != ERROR_OK)
+			return;
+	}
 
 	buffer_write_byte(ctx, 0x86);
 	buffer_write_byte(ctx, divisor & 0xff);
