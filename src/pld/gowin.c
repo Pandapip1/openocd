@@ -12,6 +12,7 @@
 #include <jtag/jtag.h>
 #include <jtag/adapter.h>
 #include <helper/bits.h>
+#include <helper/time_support.h>
 #include "pld.h"
 #include "raw_bit.h"
 
@@ -34,6 +35,8 @@
 
 #define STAUS_MASK_MEMORY_ERASE     BIT(5)
 #define STAUS_MASK_SYSTEM_EDIT_MODE BIT(7)
+
+#define GOWIN_STATUS_TIMEOUT_MS     1000
 
 struct gowin_pld_device {
 	struct jtag_tap *tap;
@@ -242,16 +245,19 @@ static int gowin_check_status_flag(struct jtag_tap *tap, uint32_t mask, uint32_t
 {
 	uint32_t status = 0;
 
-	int retries = 0;
+	int64_t start = timeval_ms();
 	do {
 		int retval = gowin_read_register(tap, STATUS_REGISTER, &status);
 		if (retval != ERROR_OK)
 			return retval;
-		if (retries++ == 100000)
-			return ERROR_FAIL;
-	} while ((status & mask) != flag);
+		if ((status & mask) == flag)
+			return ERROR_OK;
+		keep_alive();
+	} while (timeval_ms() - start < GOWIN_STATUS_TIMEOUT_MS);
 
-	return ERROR_OK;
+	LOG_ERROR("Timeout after %d ms waiting for status & 0x%08" PRIx32 " == 0x%08" PRIx32
+		", status register 0x%08" PRIx32, GOWIN_STATUS_TIMEOUT_MS, mask, flag, status);
+	return ERROR_TIMEOUT_REACHED;
 }
 
 static int gowin_enable_config(struct jtag_tap *tap)

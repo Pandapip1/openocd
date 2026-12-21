@@ -7,7 +7,8 @@ TESTS += \
 	test-target-create-command.cfg \
 	test-target-configure-cget-command.cfg \
 	test-target-smp-command.cfg \
-	test-svf-nil-command.cfg
+	test-svf-nil-command.cfg \
+	test-pld-gowin-status-timeout.cfg
 endif
 
 EXTRA_DIST = utils.tcl svf-nil.svf $(TESTS)
