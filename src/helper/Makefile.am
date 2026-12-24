@@ -15,6 +15,10 @@ noinst_LTLIBRARIES += %D%/libhelper.la
 	%D%/fileio.c \
 	%D%/util.c \
 	%D%/jep106.c \
+	%D%/serial.c \
+	%D%/serial_posix.c \
+	%D%/serial_sim.c \
+	%D%/serial_win32.c \
 	%D%/jim-nvp.c \
 	%D%/nvp.c \
 	%D%/tcl-libjim.c \
@@ -35,6 +39,7 @@ noinst_LTLIBRARIES += %D%/libhelper.la
 	%D%/fileio.h \
 	%D%/system.h \
 	%D%/jep106.h \
+	%D%/serial.h \
 	%D%/jep106.inc \
 	%D%/jim-nvp.h \
 	%D%/nvp.h \
