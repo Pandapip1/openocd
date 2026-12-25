@@ -712,6 +712,29 @@ COMMAND_HANDLER(bflb_isp_handle_write_status_reg)
 	return retval == ERROR_OK ? ERROR_OK : device_failure(CMD, b, retval);
 }
 
+COMMAND_HANDLER(bflb_isp_handle_read_mac)
+{
+	if (CMD_ARGC != 1)
+		return ERROR_COMMAND_SYNTAX_ERROR;
+	struct flash_bank *bank;
+	struct bflb_isp_bank *b;
+	int retval = command_bank(CMD, &bank, &b);
+	if (retval != ERROR_OK)
+		return retval;
+	uint8_t reply[BFLB_ISP_MAC_SIZE + BFLB_ISP_CRC32_SIZE];
+	uint32_t got = 0;
+	retval = command(b, BFLB_ISP_CMD_EFUSE_READ_MAC, NULL, 0, reply, &got, sizeof(reply));
+	if (retval != ERROR_OK)
+		return device_failure(CMD, b, retval);
+	if (got != sizeof(reply) ||
+			bflb_isp_get_u32(reply + BFLB_ISP_MAC_SIZE) != crc32_ieee(reply, BFLB_ISP_MAC_SIZE)) {
+		command_print(CMD, "MAC reply failed its CRC32");
+		return ERROR_FAIL;
+	}
+	print_hex(CMD, reply, BFLB_ISP_MAC_SIZE);
+	return ERROR_OK;
+}
+
 static const struct command_registration bflb_isp_exec_command_handlers[] = {
 	{ .name = "read_mem", .handler = bflb_isp_handle_read_mem, .mode = COMMAND_EXEC,
 		.usage = "bank_id address length", .help = "read chip RAM through the stub" },
@@ -725,6 +748,8 @@ static const struct command_registration bflb_isp_exec_command_handlers[] = {
 		.usage = "bank_id command length", .help = "read a flash status register" },
 	{ .name = "write_status_reg", .handler = bflb_isp_handle_write_status_reg, .mode = COMMAND_EXEC,
 		.usage = "bank_id command length value", .help = "write a flash status register" },
+	{ .name = "read_mac", .handler = bflb_isp_handle_read_mac, .mode = COMMAND_EXEC,
+		.usage = "bank_id", .help = "read the chip's MAC address (eFuse, read only)" },
 	COMMAND_REGISTRATION_DONE
 };
 

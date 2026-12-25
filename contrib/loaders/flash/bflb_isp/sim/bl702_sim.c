@@ -144,9 +144,11 @@ uint8_t bl702_sim_initial_flash_byte(uint32_t addr)
 void bl702_sim_default_config(struct bl702_sim_config *cfg, const uint8_t *stub_image, uint32_t stub_image_len)
 {
 	static const uint8_t jedec[BFLB_ISP_JEDEC_ID_SIZE] = { 0xc2, 0x20, 0x13, 0x00 };
+	static const uint8_t mac[BFLB_ISP_MAC_SIZE] = { 0xa8, 0x17, 0x10, 0x12, 0xd2, 0xab, 0x00, 0x00 };
 	memset(cfg, 0, sizeof(*cfg));
 	cfg->flash_size = 512 * 1024;
 	memcpy(cfg->jedec_id, jedec, sizeof(jedec));
+	memcpy(cfg->mac, mac, sizeof(mac));
 	cfg->host_sends_zlp = true;
 	cfg->stub_image = stub_image;
 	cfg->stub_image_len = stub_image_len;
@@ -592,11 +594,24 @@ static void usb_reg_write(struct bl702_sim *sim, uint32_t addr, uint32_t value)
 	}
 }
 
+static uint32_t zero_bits_mac(const uint8_t *mac)
+{
+	uint32_t n = 0;
+	for (unsigned int i = 0; i < BFLB_ISP_MAC_SIZE; i++)
+		for (unsigned int b = 0; b < 8; b++)
+			n += !((mac[i] >> b) & 1);
+	return n & BL702_EF_MAC_PARITY_MASK;
+}
+
 static uint32_t ef_read(struct bl702_sim *sim, uint32_t addr)
 {
 	switch (addr) {
+	case BL702_EF_DATA_0_WIFI_MAC_LOW:
+		return bflb_isp_get_u32(sim->cfg.mac);
+	case BL702_EF_DATA_0_WIFI_MAC_HIGH:
+		return bflb_isp_get_u32(sim->cfg.mac + BFLB_ISP_WORD_SIZE);
 	case BL702_EF_DATA_0_KEY_SLOT_5_W2:
-		return EF_DEV_INFO_INTERNAL_FLASH;
+		return EF_DEV_INFO_INTERNAL_FLASH | zero_bits_mac(sim->cfg.mac);
 	default:
 		halt(sim, "bl702 sim: stub read an unmodelled eFuse word");
 		return 0;
@@ -765,6 +780,10 @@ static void rom_sf_ctrl_set_owner(uint32_t owner)
 	current->xip = owner != BL702_SF_CTRL_OWNER_SAHB;
 }
 
+static void rom_ef_ctrl_load_efuse_r0(void)
+{
+}
+
 static int rom_glb_sw_system_reset(void)
 {
 	current->reset_pending = true;
@@ -776,6 +795,8 @@ uintptr_t hal_rom_api(unsigned int slot)
 	switch (slot) {
 	case BL702_ROM_GLB_SW_SYSTEM_RESET:
 		return (uintptr_t)rom_glb_sw_system_reset;
+	case BL702_ROM_EF_CTRL_LOAD_EFUSE_R0:
+		return (uintptr_t)rom_ef_ctrl_load_efuse_r0;
 	case BL702_ROM_SFLASH_INIT:
 		return (uintptr_t)rom_sflash_init;
 	case BL702_ROM_SFLASH_READ_REG_WITH_CMD:

@@ -59,6 +59,7 @@ static const struct bl702_mem_window readable_ram[] = {
 	{ BL702_OCRAM_BASE, BL702_OCRAM_SIZE },
 };
 
+typedef void (*rom_void_fn)(void);
 typedef int (*rom_err_fn)(void);
 typedef void (*rom_gpio_init_fn)(uint8_t pin_cfg, uint8_t restore_default);
 typedef void (*rom_sflash_init_fn)(const struct bl702_sf_ctrl_cfg *cfg);
@@ -205,6 +206,26 @@ static enum stub_result xip_read(void *ctx, uint32_t addr, uint8_t *data, uint32
 	return STUB_OK;
 }
 
+static uint32_t zero_bits(uint8_t b)
+{
+	uint32_t n = 0;
+	for (unsigned int i = 0; i < 8; i++)
+		n += !((b >> i) & 1);
+	return n;
+}
+
+static enum stub_result read_mac(void *ctx, uint8_t mac[BFLB_ISP_MAC_SIZE])
+{
+	ROM(rom_void_fn, BL702_ROM_EF_CTRL_LOAD_EFUSE_R0)();
+	bflb_isp_put_u32(mac, hal_read32(BL702_EF_DATA_0_WIFI_MAC_LOW));
+	bflb_isp_put_u32(mac + BFLB_ISP_WORD_SIZE, hal_read32(BL702_EF_DATA_0_WIFI_MAC_HIGH));
+	uint32_t parity = hal_read32(BL702_EF_DATA_0_KEY_SLOT_5_W2) & BL702_EF_MAC_PARITY_MASK;
+	uint32_t zeros = 0;
+	for (unsigned int i = 0; i < BFLB_ISP_MAC_SIZE; i++)
+		zeros += zero_bits(mac[i]);
+	return (zeros & BL702_EF_MAC_PARITY_MASK) == parity ? STUB_OK : STUB_FAIL;
+}
+
 static bool in_readable_ram(uint32_t addr, uint32_t len)
 {
 	for (unsigned int i = 0; i < sizeof(readable_ram) / sizeof(readable_ram[0]); i++) {
@@ -255,6 +276,7 @@ void platform_bl702_init(struct bl702_platform *p, struct stub_platform *pf, voi
 		.xip_enter = xip_enter,
 		.xip_exit = xip_exit,
 		.xip_read = xip_read,
+		.read_mac = read_mac,
 		.mem_read = mem_read,
 		.reset = reset,
 		.send = forward_send,

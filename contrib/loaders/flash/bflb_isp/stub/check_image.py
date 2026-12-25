@@ -13,8 +13,8 @@ ROM_EF_SLOTS = {49, 50, 51, 52, 53, 54, 55}
 Policy = collections.namedtuple("Policy", "rom_slots rom_ef_slots write_windows")
 
 STUB_POLICY = Policy(
-	rom_slots={34, 88, 92, 93, 98, 99, 103, 105, 110, 111, 113, 114, 118, 133, 147, 158},
-	rom_ef_slots=set(),
+	rom_slots={34, 51, 88, 92, 93, 98, 99, 103, 105, 110, 111, 113, 114, 118, 133, 147, 158},
+	rom_ef_slots={51},
 	write_windows=[("the USB block", 0x4000D800, 0x4000E000)])
 HAL_FUNCS = {"hal_read32", "hal_write32", "hal_read8", "hal_rom_api"}
 CALLEE_SAVED = {"sp", "gp", "tp"} | {"s%d" % i for i in range(12)}

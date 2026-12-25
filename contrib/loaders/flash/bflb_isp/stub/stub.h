@@ -30,6 +30,7 @@ struct stub_platform {
 	enum stub_result (*xip_enter)(void *ctx);
 	enum stub_result (*xip_exit)(void *ctx);
 	enum stub_result (*xip_read)(void *ctx, uint32_t addr, uint8_t *data, uint32_t len);
+	enum stub_result (*read_mac)(void *ctx, uint8_t mac[BFLB_ISP_MAC_SIZE]);
 	enum stub_result (*mem_read)(void *ctx, uint32_t addr, uint8_t *data, uint32_t len);
 	void (*reset)(void *ctx);
 	void (*send)(void *ctx, const uint8_t *data, uint32_t len);

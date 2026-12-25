@@ -253,6 +253,17 @@ static void cmd_write_status(struct stub *s, const uint8_t *payload, uint32_t le
 	reply_ok(s);
 }
 
+static void cmd_read_mac(struct stub *s, const uint8_t *payload, uint32_t len)
+{
+	uint8_t out[BFLB_ISP_MAC_SIZE + BFLB_ISP_CRC32_SIZE];
+	if (s->pf->read_mac(s->pf->ctx, out) != STUB_OK) {
+		reply_fail(s, BFLB_ISP_ERR_EFUSE_READ_MAC);
+		return;
+	}
+	bflb_isp_put_u32(out + BFLB_ISP_MAC_SIZE, crc32_ieee(out, BFLB_ISP_MAC_SIZE));
+	reply_data(s, out, sizeof(out));
+}
+
 static const struct stub_cmd stub_cmds[] = {
 	{ BFLB_ISP_CMD_GET_BOOT_INFO, 0, 0, cmd_get_boot_info },
 	{ BFLB_ISP_CMD_RESET, 0, 0, cmd_reset },
@@ -272,6 +283,7 @@ static const struct stub_cmd stub_cmds[] = {
 	{ BFLB_ISP_CMD_FLASH_READ_STATUS_REG, BFLB_ISP_STATUS_READ_SIZE, BFLB_ISP_STATUS_READ_SIZE, cmd_read_status },
 	{ BFLB_ISP_CMD_FLASH_WRITE_STATUS_REG, BFLB_ISP_STATUS_WRITE_SIZE, BFLB_ISP_STATUS_WRITE_SIZE,
 		cmd_write_status },
+	{ BFLB_ISP_CMD_EFUSE_READ_MAC, 0, 0, cmd_read_mac },
 	{ BFLB_ISP_CMD_MEM_READ, BFLB_ISP_ADDR_LEN_SIZE, BFLB_ISP_ADDR_LEN_SIZE, cmd_mem_read },
 };
 

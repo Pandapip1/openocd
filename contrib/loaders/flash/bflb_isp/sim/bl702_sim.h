@@ -13,6 +13,7 @@ struct bl702_sim;
 struct bl702_sim_config {
 	uint32_t flash_size;
 	uint8_t jedec_id[BFLB_ISP_JEDEC_ID_SIZE];
+	uint8_t mac[BFLB_ISP_MAC_SIZE];
 	bool host_sends_zlp;
 	const uint8_t *stub_image;
 	uint32_t stub_image_len;
