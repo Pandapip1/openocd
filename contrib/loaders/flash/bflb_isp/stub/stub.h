@@ -9,6 +9,7 @@
 #include "../bflb_isp_proto.h"
 
 #define STUB_MAX_PAYLOAD	(8192 + BFLB_ISP_WORD_SIZE)
+#define STUB_IO_CHUNK		1024
 
 enum stub_result {
 	STUB_OK,
@@ -26,6 +27,9 @@ struct stub_platform {
 	enum stub_result (*flash_read)(void *ctx, uint32_t addr, uint8_t *data, uint32_t len);
 	enum stub_result (*flash_read_status)(void *ctx, uint8_t cmd, uint8_t *value, uint32_t len);
 	enum stub_result (*flash_write_status)(void *ctx, uint8_t cmd, const uint8_t *value, uint32_t len);
+	enum stub_result (*xip_enter)(void *ctx);
+	enum stub_result (*xip_exit)(void *ctx);
+	enum stub_result (*xip_read)(void *ctx, uint32_t addr, uint8_t *data, uint32_t len);
 	enum stub_result (*mem_read)(void *ctx, uint32_t addr, uint8_t *data, uint32_t len);
 	void (*reset)(void *ctx);
 	void (*send)(void *ctx, const uint8_t *data, uint32_t len);
@@ -48,6 +52,7 @@ struct stub {
 	uint32_t payload_len;
 	uint32_t payload_got;
 	uint8_t payload[STUB_MAX_PAYLOAD];
+	uint8_t io[STUB_IO_CHUNK];
 	bool reset_requested;
 };
 

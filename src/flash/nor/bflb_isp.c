@@ -466,6 +466,53 @@ static int bflb_isp_write(struct flash_bank *bank, const uint8_t *buffer, uint32
 	return retval;
 }
 
+static int device_sha256(struct bflb_isp_bank *b, uint8_t cmd, uint32_t offset, uint32_t count,
+	uint8_t digest[SHA256_DIGEST_SIZE])
+{
+	uint8_t req[BFLB_ISP_ADDR_LEN_SIZE];
+	uint32_t len = 0;
+	bflb_isp_put_u32(req, offset);
+	bflb_isp_put_u32(req + BFLB_ISP_WORD_SIZE, count);
+	int retval = command(b, cmd, req, sizeof(req), digest, &len, SHA256_DIGEST_SIZE);
+	if (retval == ERROR_OK && len != SHA256_DIGEST_SIZE) {
+		LOG_ERROR("bflb_isp: SHA-256 reply has %" PRIu32 " bytes", len);
+		retval = ERROR_FAIL;
+	}
+	return retval;
+}
+
+static int xip_sha256(struct bflb_isp_bank *b, uint32_t offset, uint32_t count, uint8_t digest[SHA256_DIGEST_SIZE])
+{
+	int retval = command(b, BFLB_ISP_CMD_FLASH_XIP_READ_START, NULL, 0, NULL, NULL, 0);
+	if (retval != ERROR_OK)
+		return retval;
+	retval = device_sha256(b, BFLB_ISP_CMD_FLASH_XIP_READ_SHA, offset, count, digest);
+	int finish = command(b, BFLB_ISP_CMD_FLASH_XIP_READ_FINISH, NULL, 0, NULL, NULL, 0);
+	return retval != ERROR_OK ? retval : finish;
+}
+
+static int bflb_isp_verify(struct flash_bank *bank, const uint8_t *buffer, uint32_t offset, uint32_t count)
+{
+	struct bflb_isp_bank *b = bank->driver_priv;
+	int retval = bflb_isp_auto_probe(bank);
+	if (retval != ERROR_OK)
+		return retval;
+	uint8_t device[SHA256_DIGEST_SIZE];
+	retval = xip_sha256(b, offset, count, device);
+	if (retval != ERROR_OK)
+		return retval;
+	struct sha256 h;
+	uint8_t host[SHA256_DIGEST_SIZE];
+	sha256_init(&h);
+	sha256_update(&h, buffer, count);
+	sha256_final(&h, host);
+	if (memcmp(host, device, SHA256_DIGEST_SIZE) != 0) {
+		LOG_ERROR("bflb_isp: flash at 0x%08" PRIx32 "+0x%" PRIx32 " differs from the image (SHA-256)", offset, count);
+		return ERROR_FAIL;
+	}
+	return ERROR_OK;
+}
+
 static int bflb_isp_info(struct flash_bank *bank, struct command_invocation *cmd)
 {
 	struct bflb_isp_bank *b = bank->driver_priv;
@@ -549,7 +596,15 @@ static int dump_command(struct command_invocation *cmd, uint8_t op, uint32_t add
 	uint32_t got = 0;
 	bflb_isp_put_u32(req, addr);
 	bflb_isp_put_u32(req + BFLB_ISP_WORD_SIZE, len);
-	retval = command(b, op, req, sizeof(req), data, &got, len);
+	if (op == BFLB_ISP_CMD_FLASH_XIP_READ) {
+		retval = command(b, BFLB_ISP_CMD_FLASH_XIP_READ_START, NULL, 0, NULL, NULL, 0);
+		if (retval == ERROR_OK)
+			retval = command(b, op, req, sizeof(req), data, &got, len);
+		int finish = command(b, BFLB_ISP_CMD_FLASH_XIP_READ_FINISH, NULL, 0, NULL, NULL, 0);
+		retval = retval != ERROR_OK ? retval : finish;
+	} else {
+		retval = command(b, op, req, sizeof(req), data, &got, len);
+	}
 	if (retval != ERROR_OK)
 		return device_failure(cmd, b, retval);
 	print_hex(cmd, data, got);
@@ -564,6 +619,52 @@ COMMAND_HANDLER(bflb_isp_handle_read_mem)
 	COMMAND_PARSE_NUMBER(u32, CMD_ARGV[1], addr);
 	COMMAND_PARSE_NUMBER(u32, CMD_ARGV[2], len);
 	return dump_command(CMD, BFLB_ISP_CMD_MEM_READ, addr, len);
+}
+
+COMMAND_HANDLER(bflb_isp_handle_xip_read)
+{
+	if (CMD_ARGC != 3)
+		return ERROR_COMMAND_SYNTAX_ERROR;
+	uint32_t offset, len;
+	COMMAND_PARSE_NUMBER(u32, CMD_ARGV[1], offset);
+	COMMAND_PARSE_NUMBER(u32, CMD_ARGV[2], len);
+	return dump_command(CMD, BFLB_ISP_CMD_FLASH_XIP_READ, offset, len);
+}
+
+static int sha_command(struct command_invocation *cmd, bool xip, uint32_t offset, uint32_t len)
+{
+	struct flash_bank *bank;
+	struct bflb_isp_bank *b;
+	int retval = command_bank(cmd, &bank, &b);
+	if (retval != ERROR_OK)
+		return retval;
+	uint8_t digest[SHA256_DIGEST_SIZE];
+	retval = xip ? xip_sha256(b, offset, len, digest) :
+		device_sha256(b, BFLB_ISP_CMD_FLASH_READ_SHA, offset, len, digest);
+	if (retval != ERROR_OK)
+		return device_failure(cmd, b, retval);
+	print_hex(cmd, digest, sizeof(digest));
+	return ERROR_OK;
+}
+
+COMMAND_HANDLER(bflb_isp_handle_sha256)
+{
+	if (CMD_ARGC != 3)
+		return ERROR_COMMAND_SYNTAX_ERROR;
+	uint32_t offset, len;
+	COMMAND_PARSE_NUMBER(u32, CMD_ARGV[1], offset);
+	COMMAND_PARSE_NUMBER(u32, CMD_ARGV[2], len);
+	return sha_command(CMD, false, offset, len);
+}
+
+COMMAND_HANDLER(bflb_isp_handle_xip_sha256)
+{
+	if (CMD_ARGC != 3)
+		return ERROR_COMMAND_SYNTAX_ERROR;
+	uint32_t offset, len;
+	COMMAND_PARSE_NUMBER(u32, CMD_ARGV[1], offset);
+	COMMAND_PARSE_NUMBER(u32, CMD_ARGV[2], len);
+	return sha_command(CMD, true, offset, len);
 }
 
 COMMAND_HANDLER(bflb_isp_handle_read_status_reg)
@@ -614,6 +715,12 @@ COMMAND_HANDLER(bflb_isp_handle_write_status_reg)
 static const struct command_registration bflb_isp_exec_command_handlers[] = {
 	{ .name = "read_mem", .handler = bflb_isp_handle_read_mem, .mode = COMMAND_EXEC,
 		.usage = "bank_id address length", .help = "read chip RAM through the stub" },
+	{ .name = "sha256", .handler = bflb_isp_handle_sha256, .mode = COMMAND_EXEC,
+		.usage = "bank_id offset length", .help = "SHA-256 of flash computed on the chip" },
+	{ .name = "xip_sha256", .handler = bflb_isp_handle_xip_sha256, .mode = COMMAND_EXEC,
+		.usage = "bank_id offset length", .help = "SHA-256 of flash read through the XIP window" },
+	{ .name = "xip_read", .handler = bflb_isp_handle_xip_read, .mode = COMMAND_EXEC,
+		.usage = "bank_id offset length", .help = "read flash through the XIP window" },
 	{ .name = "read_status_reg", .handler = bflb_isp_handle_read_status_reg, .mode = COMMAND_EXEC,
 		.usage = "bank_id command length", .help = "read a flash status register" },
 	{ .name = "write_status_reg", .handler = bflb_isp_handle_write_status_reg, .mode = COMMAND_EXEC,
@@ -634,6 +741,7 @@ const struct flash_driver bflb_isp_flash = {
 	.erase = bflb_isp_erase,
 	.write = bflb_isp_write,
 	.read = bflb_isp_read,
+	.verify = bflb_isp_verify,
 	.probe = bflb_isp_probe,
 	.auto_probe = bflb_isp_auto_probe,
 	.erase_check = default_flash_blank_check,

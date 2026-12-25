@@ -86,6 +86,7 @@ struct bl702_sim {
 	uint8_t *flash;
 	uint8_t sr;
 	uint8_t cr;
+	bool xip;
 	uint8_t sram[ROM_LOAD_WINDOW_SIZE];
 	uint8_t boot_header[ROM_BOOT_HEADER_SIZE];
 	bool have_boot_header;
@@ -225,6 +226,7 @@ static void chip_reset(struct bl702_sim *sim)
 	sim->have_boot_header = false;
 	sim->seg_len = 0;
 	sim->seg_got = 0;
+	sim->xip = false;
 	free(sim->rt);
 	sim->rt = NULL;
 	usb_reset(sim);
@@ -629,6 +631,11 @@ void hal_write32(uint32_t addr, uint32_t value)
 uint8_t hal_read8(uint32_t addr)
 {
 	struct bl702_sim *sim = current;
+	if (addr >= BL702_XIP_BASE && addr - BL702_XIP_BASE < sim->cfg.flash_size) {
+		if (!sim->xip)
+			halt(sim, "bl702 sim: XIP window read while the flash is not mapped");
+		return sim->flash[addr - BL702_XIP_BASE];
+	}
 	if (addr >= BL702_ITCM_BASE && addr - BL702_ITCM_BASE < BL702_ITCM_SIZE)
 		return sim->sram[addr - BL702_ITCM_BASE];
 	if ((addr >= BL702_DTCM_BASE && addr - BL702_DTCM_BASE < BL702_DTCM_SIZE) ||
@@ -736,6 +743,28 @@ static int rom_sflash_write_reg_with_cmd(struct bl702_sflash_cfg *cfg, uint8_t c
 	return 0;
 }
 
+static void rom_sflash_cfg_noop(struct bl702_sflash_cfg *cfg)
+{
+}
+
+static void rom_sf_ctrl_set_flash_image_offset(uint32_t offset)
+{
+	if (offset != 0)
+		halt(current, "bl702 sim: XIP image offset other than 0");
+}
+
+static int rom_sflash_set_idbus_cfg(struct bl702_sflash_cfg *cfg, uint8_t io, uint8_t cont, uint32_t addr,
+	uint32_t len)
+{
+	current->xip = true;
+	return 0;
+}
+
+static void rom_sf_ctrl_set_owner(uint32_t owner)
+{
+	current->xip = owner != BL702_SF_CTRL_OWNER_SAHB;
+}
+
 static int rom_glb_sw_system_reset(void)
 {
 	current->reset_pending = true;
@@ -761,8 +790,18 @@ uintptr_t hal_rom_api(unsigned int slot)
 		return (uintptr_t)rom_sflash_program;
 	case BL702_ROM_SFLASH_GET_JEDEC_ID:
 		return (uintptr_t)rom_sflash_get_jedec_id;
+	case BL702_ROM_SFLASH_SET_BURST_WRAP:
+	case BL702_ROM_SFLASH_DISABLE_BURST_WRAP:
+	case BL702_ROM_SFLASH_RESET_CONTINUE_READ:
+		return (uintptr_t)rom_sflash_cfg_noop;
+	case BL702_ROM_SFLASH_SET_IDBUS_CFG:
+		return (uintptr_t)rom_sflash_set_idbus_cfg;
 	case BL702_ROM_SFLASH_READ:
 		return (uintptr_t)rom_sflash_read;
+	case BL702_ROM_SF_CTRL_SET_OWNER:
+		return (uintptr_t)rom_sf_ctrl_set_owner;
+	case BL702_ROM_SF_CTRL_SET_FLASH_IMAGE_OFFSET:
+		return (uintptr_t)rom_sf_ctrl_set_flash_image_offset;
 	case BL702_ROM_SF_CFG_INIT_FLASH_GPIO:
 		return (uintptr_t)rom_sf_cfg_init_flash_gpio;
 	default: {

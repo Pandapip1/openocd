@@ -3,6 +3,8 @@
 #include "stub.h"
 #include <stddef.h>
 
+#include "hash.h"
+
 struct stub_cmd {
 	uint8_t id;
 	uint32_t min_len;
@@ -163,9 +165,60 @@ static void cmd_read(struct stub *s, const uint8_t *payload, uint32_t len)
 	stream_read(s, s->pf->flash_read, get_addr_len(payload), BFLB_ISP_ERR_FLASH_INIT);
 }
 
+static void cmd_xip_read(struct stub *s, const uint8_t *payload, uint32_t len)
+{
+	stream_read(s, s->pf->xip_read, get_addr_len(payload), BFLB_ISP_ERR_FLASH_INIT);
+}
+
 static void cmd_mem_read(struct stub *s, const uint8_t *payload, uint32_t len)
 {
 	stream_read(s, s->pf->mem_read, get_addr_len(payload), BFLB_ISP_ERR_MEMORY_READ_ADDR);
+}
+
+static void reply_sha(struct stub *s, stub_reader read, struct bflb_isp_addr_len r)
+{
+	struct sha256 h;
+	sha256_init(&h);
+	for (uint32_t done = 0; done < r.len; ) {
+		uint32_t n = r.len - done < STUB_IO_CHUNK ? r.len - done : STUB_IO_CHUNK;
+		if (read(s->pf->ctx, r.addr + done, s->io, n) != STUB_OK) {
+			reply_fail(s, BFLB_ISP_ERR_FLASH_INIT);
+			return;
+		}
+		sha256_update(&h, s->io, n);
+		done += n;
+	}
+	uint8_t digest[SHA256_DIGEST_SIZE];
+	sha256_final(&h, digest);
+	reply_data(s, digest, sizeof(digest));
+}
+
+static void cmd_read_sha(struct stub *s, const uint8_t *payload, uint32_t len)
+{
+	reply_sha(s, s->pf->flash_read, get_addr_len(payload));
+}
+
+static void cmd_xip_read_sha(struct stub *s, const uint8_t *payload, uint32_t len)
+{
+	reply_sha(s, s->pf->xip_read, get_addr_len(payload));
+}
+
+static void cmd_xip_start(struct stub *s, const uint8_t *payload, uint32_t len)
+{
+	if (s->pf->xip_enter(s->pf->ctx) != STUB_OK) {
+		reply_fail(s, BFLB_ISP_ERR_FLASH_INIT);
+		return;
+	}
+	reply_ok(s);
+}
+
+static void cmd_xip_finish(struct stub *s, const uint8_t *payload, uint32_t len)
+{
+	if (s->pf->xip_exit(s->pf->ctx) != STUB_OK) {
+		reply_fail(s, BFLB_ISP_ERR_FLASH_INIT);
+		return;
+	}
+	reply_ok(s);
 }
 
 static void cmd_read_status(struct stub *s, const uint8_t *payload, uint32_t len)
@@ -211,6 +264,11 @@ static const struct stub_cmd stub_cmds[] = {
 	{ BFLB_ISP_CMD_FLASH_WRITE, BFLB_ISP_WORD_SIZE + 1, STUB_MAX_PAYLOAD, cmd_write },
 	{ BFLB_ISP_CMD_FLASH_WRITE_CHECK, 0, 0, cmd_write_check },
 	{ BFLB_ISP_CMD_FLASH_READ, BFLB_ISP_ADDR_LEN_SIZE, BFLB_ISP_ADDR_LEN_SIZE, cmd_read },
+	{ BFLB_ISP_CMD_FLASH_READ_SHA, BFLB_ISP_ADDR_LEN_SIZE, BFLB_ISP_ADDR_LEN_SIZE, cmd_read_sha },
+	{ BFLB_ISP_CMD_FLASH_XIP_READ_START, 0, 0, cmd_xip_start },
+	{ BFLB_ISP_CMD_FLASH_XIP_READ, BFLB_ISP_ADDR_LEN_SIZE, BFLB_ISP_ADDR_LEN_SIZE, cmd_xip_read },
+	{ BFLB_ISP_CMD_FLASH_XIP_READ_SHA, BFLB_ISP_ADDR_LEN_SIZE, BFLB_ISP_ADDR_LEN_SIZE, cmd_xip_read_sha },
+	{ BFLB_ISP_CMD_FLASH_XIP_READ_FINISH, 0, 0, cmd_xip_finish },
 	{ BFLB_ISP_CMD_FLASH_READ_STATUS_REG, BFLB_ISP_STATUS_READ_SIZE, BFLB_ISP_STATUS_READ_SIZE, cmd_read_status },
 	{ BFLB_ISP_CMD_FLASH_WRITE_STATUS_REG, BFLB_ISP_STATUS_WRITE_SIZE, BFLB_ISP_STATUS_WRITE_SIZE,
 		cmd_write_status },

@@ -11,6 +11,7 @@
 struct bl702_platform {
 	struct bl702_sflash_cfg cfg;
 	bool flash_ready;
+	bool xip;
 	void *send_ctx;
 	void (*send)(void *ctx, const uint8_t *data, uint32_t len);
 };

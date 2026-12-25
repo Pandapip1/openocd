@@ -13,7 +13,7 @@ CFLAGS = -march=rv32imac_zicsr -mabi=ilp32 -std=c11 -Os -g -ffreestanding -fno-b
 	-fno-tree-loop-distribute-patterns -msmall-data-limit=0 -nostdlib -nostartfiles -static \
 	-Wall -Wextra -Wno-unused-parameter -Werror
 
-SRCS = start.S target_main.c stub_runtime.c stub.c platform_bl702.c usb_cdc.c mem.c
+SRCS = start.S target_main.c stub_runtime.c stub.c hash.c platform_bl702.c usb_cdc.c mem.c
 
 all: bflb_isp_stub.inc
 

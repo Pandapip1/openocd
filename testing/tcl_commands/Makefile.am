@@ -8,10 +8,11 @@ TESTS += \
 	test-target-configure-cget-command.cfg \
 	test-target-smp-command.cfg \
 	test-bflb-isp-read.cfg \
-	test-bflb-isp-write.cfg
+	test-bflb-isp-write.cfg \
+	test-bflb-isp-verify.cfg
 endif
 
-EXTRA_DIST = utils.tcl bflb-isp-sim.tcl $(TESTS)
+EXTRA_DIST = utils.tcl bflb-isp-sim.tcl bflb-isp-5a-4k.bin $(TESTS)
 
 TEST_EXTENSIONS = .cfg
 CFG_LOG_COMPILER = $(top_builddir)/src/openocd

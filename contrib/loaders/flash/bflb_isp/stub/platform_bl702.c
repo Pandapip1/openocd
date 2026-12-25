@@ -69,6 +69,9 @@ typedef int (*rom_program_fn)(struct bl702_sflash_cfg *cfg, uint8_t io, uint32_t
 typedef int (*rom_read_fn)(struct bl702_sflash_cfg *cfg, uint8_t io, uint8_t cont, uint32_t addr, uint8_t *data,
 	uint32_t len);
 typedef int (*rom_reg_fn)(struct bl702_sflash_cfg *cfg, uint8_t cmd, uint8_t *value, uint8_t len);
+typedef void (*rom_cfg_fn)(struct bl702_sflash_cfg *cfg);
+typedef int (*rom_idbus_fn)(struct bl702_sflash_cfg *cfg, uint8_t io, uint8_t cont, uint32_t addr, uint32_t len);
+typedef void (*rom_u32_fn)(uint32_t value);
 
 #define ROM(type, slot) ({ uintptr_t rom_fn_addr = hal_rom_api(slot); (type)rom_fn_addr; })
 
@@ -170,6 +173,38 @@ static enum stub_result write_status(void *ctx, uint8_t cmd, const uint8_t *valu
 	return rom_result(ROM(rom_reg_fn, BL702_ROM_SFLASH_WRITE_REG_WITH_CMD)(&p->cfg, cmd, buf, len));
 }
 
+static enum stub_result xip_enter(void *ctx)
+{
+	struct bl702_platform *p = ctx;
+	ensure_flash(p);
+	ROM(rom_cfg_fn, BL702_ROM_SFLASH_SET_BURST_WRAP)(&p->cfg);
+	ROM(rom_u32_fn, BL702_ROM_SF_CTRL_SET_FLASH_IMAGE_OFFSET)(0);
+	int err = ROM(rom_idbus_fn, BL702_ROM_SFLASH_SET_IDBUS_CFG)(&p->cfg, p->cfg.io_mode, p->cfg.c_read_support, 0,
+		BL702_FLASH_MAX_SIZE);
+	p->xip = err == BL702_ERR_SUCCESS;
+	return rom_result(err);
+}
+
+static enum stub_result xip_exit(void *ctx)
+{
+	struct bl702_platform *p = ctx;
+	ROM(rom_u32_fn, BL702_ROM_SF_CTRL_SET_OWNER)(BL702_SF_CTRL_OWNER_SAHB);
+	ROM(rom_cfg_fn, BL702_ROM_SFLASH_RESET_CONTINUE_READ)(&p->cfg);
+	ROM(rom_cfg_fn, BL702_ROM_SFLASH_DISABLE_BURST_WRAP)(&p->cfg);
+	p->xip = false;
+	return STUB_OK;
+}
+
+static enum stub_result xip_read(void *ctx, uint32_t addr, uint8_t *data, uint32_t len)
+{
+	struct bl702_platform *p = ctx;
+	if (!p->xip || addr >= BL702_FLASH_MAX_SIZE || len > BL702_FLASH_MAX_SIZE - addr)
+		return STUB_FAIL;
+	for (uint32_t i = 0; i < len; i++)
+		data[i] = hal_read8(BL702_XIP_BASE + addr + i);
+	return STUB_OK;
+}
+
 static bool in_readable_ram(uint32_t addr, uint32_t len)
 {
 	for (unsigned int i = 0; i < sizeof(readable_ram) / sizeof(readable_ram[0]); i++) {
@@ -204,6 +239,7 @@ void platform_bl702_init(struct bl702_platform *p, struct stub_platform *pf, voi
 	void (*send)(void *ctx, const uint8_t *data, uint32_t len))
 {
 	p->flash_ready = false;
+	p->xip = false;
 	p->cfg = default_sflash_cfg;
 	*pf = (struct stub_platform) {
 		.ctx = p,
@@ -216,6 +252,9 @@ void platform_bl702_init(struct bl702_platform *p, struct stub_platform *pf, voi
 		.flash_read = flash_read,
 		.flash_read_status = read_status,
 		.flash_write_status = write_status,
+		.xip_enter = xip_enter,
+		.xip_exit = xip_exit,
+		.xip_read = xip_read,
 		.mem_read = mem_read,
 		.reset = reset,
 		.send = forward_send,
