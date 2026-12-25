@@ -330,7 +330,7 @@ int svf_add_statemove(enum tap_state state_to)
 		if ((svf_statemoves[index_var].from == state_from)
 				&& (svf_statemoves[index_var].to == state_to)) {
 			if (svf_nil)
-				return ERROR_OK;
+				continue;
 						/* recorded path includes current state ... avoid
 						 *extra TCKs! */
 			if (svf_statemoves[index_var].num_of_moves > 1)
@@ -904,7 +904,7 @@ static int svf_check_tdo(void)
 	for (i = 0; i < svf_check_tdo_para_index; i++) {
 		index_var = svf_check_tdo_para[i].buffer_offset;
 		len = svf_check_tdo_para[i].bit_len;
-		if (svf_check_tdo_para[i].enabled && !svf_nil
+		if ((svf_check_tdo_para[i].enabled)
 				&& !buf_eq_mask(&svf_tdi_buffer[index_var], &svf_tdo_buffer[index_var],
 				&svf_mask_buffer[index_var], len)) {
 			LOG_ERROR("tdo check error at line %d",
