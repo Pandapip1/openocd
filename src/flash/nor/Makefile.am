@@ -24,6 +24,8 @@ NOR_DRIVERS = \
 	%D%/atsame5.c \
 	%D%/avrf.c \
 	%D%/bl602.c \
+	%D%/bflb_isp.c \
+	%D%/bflb_isp_sim.c \
 	%D%/bluenrg-x.c \
 	%D%/cc3220sf.c \
 	%D%/cc26xx.c \
@@ -94,6 +96,7 @@ NOR_DRIVERS = \
 	%D%/hpm_xpi.c
 
 NORHEADERS = \
+	%D%/bflb_isp.h \
 	%D%/artery.h \
 	%D%/core.h \
 	%D%/cc3220sf.h \

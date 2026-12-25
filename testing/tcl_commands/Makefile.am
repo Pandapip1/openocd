@@ -6,10 +6,11 @@ if DUMMY
 TESTS += \
 	test-target-create-command.cfg \
 	test-target-configure-cget-command.cfg \
-	test-target-smp-command.cfg
+	test-target-smp-command.cfg \
+	test-bflb-isp-read.cfg
 endif
 
-EXTRA_DIST = utils.tcl $(TESTS)
+EXTRA_DIST = utils.tcl bflb-isp-sim.tcl $(TESTS)
 
 TEST_EXTENSIONS = .cfg
 CFG_LOG_COMPILER = $(top_builddir)/src/openocd
