@@ -4,6 +4,7 @@
 
 #define BL702_ERR_SUCCESS		0
 #define FLASH_SET_PIN_MASK		0xffu
+#define KIB				1024u
 #define GPIO_RESTORE_DEFAULT		1
 
 #define DEFAULT_JEDEC_ID_CMD		0x9f
@@ -52,12 +53,22 @@ static const struct bl702_sf_ctrl_cfg sf_ctrl_cfg = {
 	.rx_clk_invert = 1,
 };
 
+static const struct bl702_mem_window readable_ram[] = {
+	{ BL702_ITCM_BASE, BL702_ITCM_SIZE },
+	{ BL702_DTCM_BASE, BL702_DTCM_SIZE },
+	{ BL702_OCRAM_BASE, BL702_OCRAM_SIZE },
+};
+
 typedef int (*rom_err_fn)(void);
 typedef void (*rom_gpio_init_fn)(uint8_t pin_cfg, uint8_t restore_default);
 typedef void (*rom_sflash_init_fn)(const struct bl702_sf_ctrl_cfg *cfg);
 typedef void (*rom_jedec_fn)(struct bl702_sflash_cfg *cfg, uint8_t *data);
+typedef int (*rom_sector_erase_fn)(struct bl702_sflash_cfg *cfg, uint32_t sector);
+typedef int (*rom_chip_erase_fn)(struct bl702_sflash_cfg *cfg);
+typedef int (*rom_program_fn)(struct bl702_sflash_cfg *cfg, uint8_t io, uint32_t addr, uint8_t *data, uint32_t len);
 typedef int (*rom_read_fn)(struct bl702_sflash_cfg *cfg, uint8_t io, uint8_t cont, uint32_t addr, uint8_t *data,
 	uint32_t len);
+typedef int (*rom_reg_fn)(struct bl702_sflash_cfg *cfg, uint8_t cmd, uint8_t *value, uint8_t len);
 
 #define ROM(type, slot) ({ uintptr_t rom_fn_addr = hal_rom_api(slot); (type)rom_fn_addr; })
 
@@ -106,11 +117,76 @@ static enum stub_result jedec_id(void *ctx, uint8_t id[BFLB_ISP_JEDEC_ID_SIZE])
 	return STUB_OK;
 }
 
+static uint32_t sector_size(void *ctx)
+{
+	struct bl702_platform *p = ctx;
+	ensure_flash(p);
+	return p->cfg.sector_size_kib * KIB;
+}
+
+static enum stub_result erase_sector(void *ctx, uint32_t addr)
+{
+	struct bl702_platform *p = ctx;
+	uint32_t size = sector_size(p);
+	return rom_result(ROM(rom_sector_erase_fn, BL702_ROM_SFLASH_SECTOR_ERASE)(&p->cfg, addr / size));
+}
+
+static enum stub_result chip_erase(void *ctx)
+{
+	struct bl702_platform *p = ctx;
+	ensure_flash(p);
+	return rom_result(ROM(rom_chip_erase_fn, BL702_ROM_SFLASH_CHIP_ERASE)(&p->cfg));
+}
+
+static enum stub_result program(void *ctx, uint32_t addr, const uint8_t *data, uint32_t len)
+{
+	struct bl702_platform *p = ctx;
+	ensure_flash(p);
+	return rom_result(ROM(rom_program_fn, BL702_ROM_SFLASH_PROGRAM)(&p->cfg, p->cfg.io_mode, addr,
+		(uint8_t *)data, len));
+}
+
 static enum stub_result flash_read(void *ctx, uint32_t addr, uint8_t *data, uint32_t len)
 {
 	struct bl702_platform *p = ctx;
 	ensure_flash(p);
 	return rom_result(ROM(rom_read_fn, BL702_ROM_SFLASH_READ)(&p->cfg, p->cfg.io_mode, 0, addr, data, len));
+}
+
+static enum stub_result read_status(void *ctx, uint8_t cmd, uint8_t *value, uint32_t len)
+{
+	struct bl702_platform *p = ctx;
+	ensure_flash(p);
+	return rom_result(ROM(rom_reg_fn, BL702_ROM_SFLASH_READ_REG_WITH_CMD)(&p->cfg, cmd, value, len));
+}
+
+static enum stub_result write_status(void *ctx, uint8_t cmd, const uint8_t *value, uint32_t len)
+{
+	struct bl702_platform *p = ctx;
+	uint8_t buf[BFLB_ISP_STATUS_REG_MAX_LEN];
+	for (uint32_t i = 0; i < len; i++)
+		buf[i] = value[i];
+	ensure_flash(p);
+	return rom_result(ROM(rom_reg_fn, BL702_ROM_SFLASH_WRITE_REG_WITH_CMD)(&p->cfg, cmd, buf, len));
+}
+
+static bool in_readable_ram(uint32_t addr, uint32_t len)
+{
+	for (unsigned int i = 0; i < sizeof(readable_ram) / sizeof(readable_ram[0]); i++) {
+		const struct bl702_mem_window *w = &readable_ram[i];
+		if (addr >= w->base && addr - w->base <= w->size && len <= w->size - (addr - w->base))
+			return true;
+	}
+	return false;
+}
+
+static enum stub_result mem_read(void *ctx, uint32_t addr, uint8_t *data, uint32_t len)
+{
+	if (!in_readable_ram(addr, len))
+		return STUB_FAIL;
+	for (uint32_t i = 0; i < len; i++)
+		data[i] = hal_read8(addr + i);
+	return STUB_OK;
 }
 
 static void forward_send(void *ctx, const uint8_t *data, uint32_t len)
@@ -133,7 +209,14 @@ void platform_bl702_init(struct bl702_platform *p, struct stub_platform *pf, voi
 		.ctx = p,
 		.flash_set_para = set_para,
 		.flash_jedec_id = jedec_id,
+		.flash_sector_size = sector_size,
+		.flash_erase_sector = erase_sector,
+		.flash_chip_erase = chip_erase,
+		.flash_program = program,
 		.flash_read = flash_read,
+		.flash_read_status = read_status,
+		.flash_write_status = write_status,
+		.mem_read = mem_read,
 		.reset = reset,
 		.send = forward_send,
 	};

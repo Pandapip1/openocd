@@ -13,6 +13,11 @@ __attribute__((noinline)) void hal_write32(uint32_t addr, uint32_t value)
 	*(volatile uint32_t *)(uintptr_t)addr = value;
 }
 
+__attribute__((noinline)) uint8_t hal_read8(uint32_t addr)
+{
+	return *(volatile uint8_t *)(uintptr_t)addr;
+}
+
 __attribute__((noinline)) uintptr_t hal_rom_api(unsigned int slot)
 {
 	return ((const uintptr_t *)(uintptr_t)BL702_ROM_APITABLE)[slot];

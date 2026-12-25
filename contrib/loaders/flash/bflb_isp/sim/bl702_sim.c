@@ -24,6 +24,15 @@
 #define ROM_HBN_RSV1			0x4000f104u
 #define ROM_HBN_MAGIC			0x4e424845u
 
+#define NOR_PAGE_SIZE			256
+#define NOR_SECTOR_SIZE			4096
+#define NOR_CMD_RDSR			0x05
+#define NOR_CMD_RDCR			0x15
+#define NOR_CMD_RDSR2			0x35
+#define NOR_CMD_WRSR			0x01
+#define NOR_SR_BP_POS			2
+#define NOR_SR_BP_MASK			0x0fu
+#define NOR_SR_WRITABLE_MASK		0xfcu
 #define NOR_JEDEC_ID_CMD		0x9f
 
 #define EF_DEV_INFO_INTERNAL_FLASH	(1u << BL702_DEV_INFO_FLASH_CFG_POS)
@@ -75,6 +84,8 @@ struct bl702_sim {
 	uint32_t host_out_len;
 	uint32_t host_out_cap;
 	uint8_t *flash;
+	uint8_t sr;
+	uint8_t cr;
 	uint8_t sram[ROM_LOAD_WINDOW_SIZE];
 	uint8_t boot_header[ROM_BOOT_HEADER_SIZE];
 	bool have_boot_header;
@@ -615,6 +626,29 @@ void hal_write32(uint32_t addr, uint32_t value)
 	halt(sim, "bl702 sim: stub wrote an unmodelled address");
 }
 
+uint8_t hal_read8(uint32_t addr)
+{
+	struct bl702_sim *sim = current;
+	if (addr >= BL702_ITCM_BASE && addr - BL702_ITCM_BASE < BL702_ITCM_SIZE)
+		return sim->sram[addr - BL702_ITCM_BASE];
+	if ((addr >= BL702_DTCM_BASE && addr - BL702_DTCM_BASE < BL702_DTCM_SIZE) ||
+			(addr >= BL702_OCRAM_BASE && addr - BL702_OCRAM_BASE < BL702_OCRAM_SIZE))
+		return 0;
+	halt(sim, "bl702 sim: stub read an unmodelled byte address");
+	return 0;
+}
+
+static bool sector_protected(struct bl702_sim *sim, uint32_t addr)
+{
+	uint32_t bp = (sim->sr >> NOR_SR_BP_POS) & NOR_SR_BP_MASK;
+	if (bp == 0)
+		return false;
+	uint32_t protected_size = (uint32_t)NOR_SECTOR_SIZE << (bp - 1);
+	if (protected_size >= sim->cfg.flash_size)
+		return true;
+	return addr >= sim->cfg.flash_size - protected_size;
+}
+
 static bool flash_range_ok(struct bl702_sim *sim, uint32_t addr, uint32_t len)
 {
 	return addr < sim->cfg.flash_size && len <= sim->cfg.flash_size - addr;
@@ -637,12 +671,68 @@ static void rom_sflash_get_jedec_id(struct bl702_sflash_cfg *cfg, uint8_t *data)
 	memcpy(data, current->cfg.jedec_id, BFLB_ISP_JEDEC_ID_SIZE);
 }
 
+static int rom_sflash_sector_erase(struct bl702_sflash_cfg *cfg, uint32_t sector)
+{
+	uint32_t size = cfg->sector_size_kib * 1024u;
+	uint32_t addr = sector * size;
+	if (size != NOR_SECTOR_SIZE || !flash_range_ok(current, addr, size))
+		return 1;
+	if (!sector_protected(current, addr))
+		memset(current->flash + addr, 0xff, size);
+	return 0;
+}
+
+static int rom_sflash_chip_erase(struct bl702_sflash_cfg *cfg)
+{
+	if (((current->sr >> NOR_SR_BP_POS) & NOR_SR_BP_MASK) == 0)
+		memset(current->flash, 0xff, current->cfg.flash_size);
+	return 0;
+}
+
+static int rom_sflash_program(struct bl702_sflash_cfg *cfg, uint8_t io, uint32_t addr, uint8_t *data, uint32_t len)
+{
+	if (!flash_range_ok(current, addr, len) || cfg->page_size != NOR_PAGE_SIZE)
+		return 1;
+	for (uint32_t i = 0; i < len; i++)
+		if (!sector_protected(current, addr + i))
+			current->flash[addr + i] &= data[i];
+	return 0;
+}
+
 static int rom_sflash_read(struct bl702_sflash_cfg *cfg, uint8_t io, uint8_t cont, uint32_t addr, uint8_t *data,
 	uint32_t len)
 {
 	if (!flash_range_ok(current, addr, len))
 		return 1;
 	memcpy(data, current->flash + addr, len);
+	return 0;
+}
+
+static int rom_sflash_read_reg_with_cmd(struct bl702_sflash_cfg *cfg, uint8_t cmd, uint8_t *value, uint8_t len)
+{
+	for (uint32_t i = 0; i < len; i++) {
+		switch (cmd) {
+		case NOR_CMD_RDSR:
+			value[i] = current->sr;
+			break;
+		case NOR_CMD_RDCR:
+		case NOR_CMD_RDSR2:
+			value[i] = current->cr;
+			break;
+		default:
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static int rom_sflash_write_reg_with_cmd(struct bl702_sflash_cfg *cfg, uint8_t cmd, uint8_t *value, uint8_t len)
+{
+	if (cmd != NOR_CMD_WRSR || len == 0)
+		return 1;
+	current->sr = value[0] & NOR_SR_WRITABLE_MASK;
+	if (len > 1)
+		current->cr = value[1];
 	return 0;
 }
 
@@ -659,6 +749,16 @@ uintptr_t hal_rom_api(unsigned int slot)
 		return (uintptr_t)rom_glb_sw_system_reset;
 	case BL702_ROM_SFLASH_INIT:
 		return (uintptr_t)rom_sflash_init;
+	case BL702_ROM_SFLASH_READ_REG_WITH_CMD:
+		return (uintptr_t)rom_sflash_read_reg_with_cmd;
+	case BL702_ROM_SFLASH_WRITE_REG_WITH_CMD:
+		return (uintptr_t)rom_sflash_write_reg_with_cmd;
+	case BL702_ROM_SFLASH_CHIP_ERASE:
+		return (uintptr_t)rom_sflash_chip_erase;
+	case BL702_ROM_SFLASH_SECTOR_ERASE:
+		return (uintptr_t)rom_sflash_sector_erase;
+	case BL702_ROM_SFLASH_PROGRAM:
+		return (uintptr_t)rom_sflash_program;
 	case BL702_ROM_SFLASH_GET_JEDEC_ID:
 		return (uintptr_t)rom_sflash_get_jedec_id;
 	case BL702_ROM_SFLASH_READ:

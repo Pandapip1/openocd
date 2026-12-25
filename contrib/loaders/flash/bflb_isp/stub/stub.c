@@ -20,6 +20,11 @@ static void reply_ok(struct stub *s)
 	send_raw(s, (const uint8_t *)BFLB_ISP_REPLY_OK, BFLB_ISP_REPLY_TOKEN_LEN);
 }
 
+static void reply_pending(struct stub *s)
+{
+	send_raw(s, (const uint8_t *)BFLB_ISP_REPLY_PENDING, BFLB_ISP_REPLY_TOKEN_LEN);
+}
+
 static void reply_fail(struct stub *s, enum bflb_isp_err err)
 {
 	uint8_t code[BFLB_ISP_REPLY_ERR_SIZE];
@@ -83,6 +88,52 @@ static void cmd_jedec_id(struct stub *s, const uint8_t *payload, uint32_t len)
 	reply_data(s, id, sizeof(id));
 }
 
+static void cmd_erase(struct stub *s, const uint8_t *payload, uint32_t len)
+{
+	uint32_t start = bflb_isp_get_u32(payload);
+	uint32_t end = bflb_isp_get_u32(payload + BFLB_ISP_WORD_SIZE);
+	uint32_t sector = s->pf->flash_sector_size(s->pf->ctx);
+	if (end < start || sector == 0) {
+		reply_fail(s, BFLB_ISP_ERR_FLASH_ERASE_PARA);
+		return;
+	}
+	for (uint32_t addr = start - start % sector; addr <= end; addr += sector) {
+		if (s->pf->flash_erase_sector(s->pf->ctx, addr) != STUB_OK) {
+			reply_fail(s, BFLB_ISP_ERR_FLASH_ERASE);
+			return;
+		}
+		if (end - addr >= sector)
+			reply_pending(s);
+		else
+			break;
+	}
+	reply_ok(s);
+}
+
+static void cmd_chip_erase(struct stub *s, const uint8_t *payload, uint32_t len)
+{
+	if (s->pf->flash_chip_erase(s->pf->ctx) != STUB_OK) {
+		reply_fail(s, BFLB_ISP_ERR_FLASH_ERASE);
+		return;
+	}
+	reply_ok(s);
+}
+
+static void cmd_write(struct stub *s, const uint8_t *payload, uint32_t len)
+{
+	uint32_t addr = bflb_isp_get_u32(payload);
+	if (s->pf->flash_program(s->pf->ctx, addr, payload + BFLB_ISP_WORD_SIZE, len - BFLB_ISP_WORD_SIZE) != STUB_OK) {
+		reply_fail(s, BFLB_ISP_ERR_FLASH_WRITE);
+		return;
+	}
+	reply_ok(s);
+}
+
+static void cmd_write_check(struct stub *s, const uint8_t *payload, uint32_t len)
+{
+	reply_ok(s);
+}
+
 typedef enum stub_result (*stub_reader)(void *ctx, uint32_t addr, uint8_t *data, uint32_t len);
 
 static struct bflb_isp_addr_len get_addr_len(const uint8_t *payload)
@@ -112,13 +163,58 @@ static void cmd_read(struct stub *s, const uint8_t *payload, uint32_t len)
 	stream_read(s, s->pf->flash_read, get_addr_len(payload), BFLB_ISP_ERR_FLASH_INIT);
 }
 
+static void cmd_mem_read(struct stub *s, const uint8_t *payload, uint32_t len)
+{
+	stream_read(s, s->pf->mem_read, get_addr_len(payload), BFLB_ISP_ERR_MEMORY_READ_ADDR);
+}
+
+static void cmd_read_status(struct stub *s, const uint8_t *payload, uint32_t len)
+{
+	uint32_t cmd = bflb_isp_get_u32(payload);
+	uint32_t n = bflb_isp_get_u32(payload + BFLB_ISP_WORD_SIZE);
+	uint8_t value[BFLB_ISP_STATUS_REG_MAX_LEN] = {0};
+	if (cmd > UINT8_MAX || n == 0 || n > BFLB_ISP_STATUS_REG_MAX_LEN) {
+		reply_fail(s, BFLB_ISP_ERR_CMD_LEN);
+		return;
+	}
+	if (s->pf->flash_read_status(s->pf->ctx, cmd, value, n) != STUB_OK) {
+		reply_fail(s, BFLB_ISP_ERR_FLASH_READ_STATUS_REG);
+		return;
+	}
+	reply_data(s, value, n);
+}
+
+static void cmd_write_status(struct stub *s, const uint8_t *payload, uint32_t len)
+{
+	uint32_t cmd = bflb_isp_get_u32(payload);
+	uint32_t n = bflb_isp_get_u32(payload + BFLB_ISP_WORD_SIZE);
+	const uint8_t *value = payload + 2 * BFLB_ISP_WORD_SIZE;
+	if (cmd > UINT8_MAX || n == 0 || n > BFLB_ISP_STATUS_REG_MAX_LEN) {
+		reply_fail(s, BFLB_ISP_ERR_CMD_LEN);
+		return;
+	}
+	if (s->pf->flash_write_status(s->pf->ctx, cmd, value, n) != STUB_OK) {
+		reply_fail(s, BFLB_ISP_ERR_FLASH_WRITE_STATUS_REG);
+		return;
+	}
+	reply_ok(s);
+}
+
 static const struct stub_cmd stub_cmds[] = {
 	{ BFLB_ISP_CMD_GET_BOOT_INFO, 0, 0, cmd_get_boot_info },
 	{ BFLB_ISP_CMD_RESET, 0, 0, cmd_reset },
 	{ BFLB_ISP_CMD_FLASH_SET_PARA, BFLB_ISP_SET_PARA_PIN_SIZE,
 		BFLB_ISP_SET_PARA_PIN_SIZE + BFLB_ISP_SFLASH_CFG_SIZE, cmd_set_para },
 	{ BFLB_ISP_CMD_FLASH_READ_JEDEC_ID, 0, 0, cmd_jedec_id },
+	{ BFLB_ISP_CMD_FLASH_ERASE, BFLB_ISP_ERASE_RANGE_SIZE, BFLB_ISP_ERASE_RANGE_SIZE, cmd_erase },
+	{ BFLB_ISP_CMD_FLASH_CHIP_ERASE, 0, 0, cmd_chip_erase },
+	{ BFLB_ISP_CMD_FLASH_WRITE, BFLB_ISP_WORD_SIZE + 1, STUB_MAX_PAYLOAD, cmd_write },
+	{ BFLB_ISP_CMD_FLASH_WRITE_CHECK, 0, 0, cmd_write_check },
 	{ BFLB_ISP_CMD_FLASH_READ, BFLB_ISP_ADDR_LEN_SIZE, BFLB_ISP_ADDR_LEN_SIZE, cmd_read },
+	{ BFLB_ISP_CMD_FLASH_READ_STATUS_REG, BFLB_ISP_STATUS_READ_SIZE, BFLB_ISP_STATUS_READ_SIZE, cmd_read_status },
+	{ BFLB_ISP_CMD_FLASH_WRITE_STATUS_REG, BFLB_ISP_STATUS_WRITE_SIZE, BFLB_ISP_STATUS_WRITE_SIZE,
+		cmd_write_status },
+	{ BFLB_ISP_CMD_MEM_READ, BFLB_ISP_ADDR_LEN_SIZE, BFLB_ISP_ADDR_LEN_SIZE, cmd_mem_read },
 };
 
 #define STUB_CMD_COUNT (sizeof(stub_cmds) / sizeof(stub_cmds[0]))

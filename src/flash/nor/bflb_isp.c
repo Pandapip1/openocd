@@ -25,6 +25,8 @@
 #define BFLB_ISP_FLASH_BASE		BL702_XIP_BASE
 #define BFLB_ISP_SECTOR_SIZE		4096
 #define BFLB_ISP_READ_CHUNK		4096
+#define BFLB_ISP_WRITE_CHUNK		4096
+#define BFLB_ISP_HEX_MAX		256
 #define BFLB_ISP_ROM_SEG_CHUNK		4080
 #define BFLB_ISP_PROBE_TIMEOUT_MS	100
 #define BFLB_ISP_SYNC_TIMEOUT_MS	200
@@ -84,7 +86,7 @@ struct bflb_isp_bank {
 
 static int send_frame(struct bflb_isp_bank *b, uint8_t cmd, const uint8_t *payload, uint32_t len)
 {
-	uint8_t frame[BFLB_ISP_HDR_SIZE + BFLB_ISP_ROM_SEG_CHUNK];
+	uint8_t frame[BFLB_ISP_HDR_SIZE + BFLB_ISP_WORD_SIZE + BFLB_ISP_WRITE_CHUNK];
 	if (len > sizeof(frame) - BFLB_ISP_HDR_SIZE) {
 		LOG_ERROR("bflb_isp: frame payload of %" PRIu32 " bytes is too long", len);
 		return ERROR_FAIL;
@@ -135,20 +137,29 @@ enum reply_silence {
 };
 
 static int read_reply_as(struct bflb_isp_bank *b, uint8_t cmd, uint8_t *data, uint32_t *len, uint32_t cap,
-	unsigned int timeout_ms, enum reply_silence silence)
+	unsigned int timeout_ms, enum reply_silence silence, uint32_t max_pending)
 {
 	uint8_t token[BFLB_ISP_REPLY_TOKEN_LEN];
-	int retval = read_exact(b, token, sizeof(token), timeout_ms);
-	if (retval != ERROR_OK) {
-		if (silence == SILENCE_IS_EXPECTED)
-			LOG_DEBUG("bflb_isp: no reply to command 0x%02x within %u ms", cmd, timeout_ms);
-		else
-			LOG_ERROR("bflb_isp: no reply to command 0x%02x within %u ms", cmd, timeout_ms);
-		return retval;
+	for (uint32_t pending = 0; ; pending++) {
+		if (pending > max_pending) {
+			LOG_ERROR("bflb_isp: more than %" PRIu32 " pending replies to command 0x%02x", max_pending, cmd);
+			return ERROR_FAIL;
+		}
+		int retval = read_exact(b, token, sizeof(token), timeout_ms);
+		if (retval != ERROR_OK) {
+			if (silence == SILENCE_IS_EXPECTED)
+				LOG_DEBUG("bflb_isp: no reply to command 0x%02x within %u ms", cmd, timeout_ms);
+			else
+				LOG_ERROR("bflb_isp: no reply to command 0x%02x within %u ms", cmd, timeout_ms);
+			return retval;
+		}
+		if (memcmp(token, BFLB_ISP_REPLY_PENDING, BFLB_ISP_REPLY_TOKEN_LEN) == 0)
+			continue;
+		break;
 	}
 	if (memcmp(token, BFLB_ISP_REPLY_FAIL, BFLB_ISP_REPLY_TOKEN_LEN) == 0) {
 		uint8_t code[BFLB_ISP_REPLY_ERR_SIZE];
-		retval = read_exact(b, code, sizeof(code), timeout_ms);
+		int retval = read_exact(b, code, sizeof(code), timeout_ms);
 		b->device_error = retval == ERROR_OK ? bflb_isp_get_u16(code) : 0;
 		LOG_ERROR("bflb_isp: command 0x%02x failed with device error 0x%04x", cmd, b->device_error);
 		return ERROR_FAIL;
@@ -160,7 +171,7 @@ static int read_reply_as(struct bflb_isp_bank *b, uint8_t cmd, uint8_t *data, ui
 	if (!data)
 		return ERROR_OK;
 	uint8_t n[BFLB_ISP_REPLY_LEN_SIZE];
-	retval = read_exact(b, n, sizeof(n), timeout_ms);
+	int retval = read_exact(b, n, sizeof(n), timeout_ms);
 	if (retval != ERROR_OK)
 		return retval;
 	*len = bflb_isp_get_u16(n);
@@ -175,7 +186,7 @@ static int read_reply_as(struct bflb_isp_bank *b, uint8_t cmd, uint8_t *data, ui
 static int read_reply(struct bflb_isp_bank *b, uint8_t cmd, uint8_t *data, uint32_t *len, uint32_t cap,
 	unsigned int timeout_ms)
 {
-	return read_reply_as(b, cmd, data, len, cap, timeout_ms, SILENCE_IS_ERROR);
+	return read_reply_as(b, cmd, data, len, cap, timeout_ms, SILENCE_IS_ERROR, 0);
 }
 
 static int command(struct bflb_isp_bank *b, uint8_t cmd, const uint8_t *payload, uint32_t len,
@@ -233,7 +244,7 @@ static int boot_info(struct bflb_isp_bank *b, unsigned int timeout_ms, enum repl
 	uint32_t len = 0;
 	int retval = send_frame(b, BFLB_ISP_CMD_GET_BOOT_INFO, NULL, 0);
 	if (retval == ERROR_OK)
-		retval = read_reply_as(b, BFLB_ISP_CMD_GET_BOOT_INFO, info, &len, sizeof(info), timeout_ms, silence);
+		retval = read_reply_as(b, BFLB_ISP_CMD_GET_BOOT_INFO, info, &len, sizeof(info), timeout_ms, silence, 0);
 	if (retval != ERROR_OK)
 		return retval;
 	if (len != sizeof(info)) {
@@ -420,6 +431,41 @@ static int bflb_isp_read(struct flash_bank *bank, uint8_t *buffer, uint32_t offs
 	return retval;
 }
 
+static int bflb_isp_erase(struct flash_bank *bank, unsigned int first, unsigned int last)
+{
+	struct bflb_isp_bank *b = bank->driver_priv;
+	int retval = bflb_isp_auto_probe(bank);
+	if (retval != ERROR_OK)
+		return retval;
+	uint8_t range[BFLB_ISP_ERASE_RANGE_SIZE];
+	bflb_isp_put_u32(range, bank->sectors[first].offset);
+	bflb_isp_put_u32(range + BFLB_ISP_WORD_SIZE, bank->sectors[last].offset + bank->sectors[last].size - 1);
+	retval = send_frame(b, BFLB_ISP_CMD_FLASH_ERASE, range, sizeof(range));
+	if (retval != ERROR_OK)
+		return retval;
+	return read_reply_as(b, BFLB_ISP_CMD_FLASH_ERASE, NULL, NULL, 0, BFLB_ISP_REPLY_TIMEOUT_MS, SILENCE_IS_ERROR,
+		last - first);
+}
+
+static int bflb_isp_write(struct flash_bank *bank, const uint8_t *buffer, uint32_t offset, uint32_t count)
+{
+	struct bflb_isp_bank *b = bank->driver_priv;
+	uint8_t frame[BFLB_ISP_WORD_SIZE + BFLB_ISP_WRITE_CHUNK];
+	int retval = bflb_isp_auto_probe(bank);
+	while (retval == ERROR_OK && count) {
+		uint32_t n = count < BFLB_ISP_WRITE_CHUNK ? count : BFLB_ISP_WRITE_CHUNK;
+		bflb_isp_put_u32(frame, offset);
+		memcpy(frame + BFLB_ISP_WORD_SIZE, buffer, n);
+		retval = command(b, BFLB_ISP_CMD_FLASH_WRITE, frame, BFLB_ISP_WORD_SIZE + n, NULL, NULL, 0);
+		buffer += n;
+		offset += n;
+		count -= n;
+	}
+	if (retval == ERROR_OK)
+		retval = command(b, BFLB_ISP_CMD_FLASH_WRITE_CHECK, NULL, 0, NULL, NULL, 0);
+	return retval;
+}
+
 static int bflb_isp_info(struct flash_bank *bank, struct command_invocation *cmd)
 {
 	struct bflb_isp_bank *b = bank->driver_priv;
@@ -460,9 +506,133 @@ FLASH_BANK_COMMAND_HANDLER(bflb_isp_flash_bank_command)
 	return ERROR_OK;
 }
 
+static void print_hex(struct command_invocation *cmd, const uint8_t *data, uint32_t len)
+{
+	for (uint32_t i = 0; i < len; i++)
+		command_print_sameline(cmd, "%02x", data[i]);
+}
+
+static int command_bank(struct command_invocation *cmd, struct flash_bank **bank, struct bflb_isp_bank **b)
+{
+	int retval = CALL_COMMAND_HANDLER(flash_command_get_bank, 0, bank);
+	if (retval != ERROR_OK)
+		return retval;
+	if ((*bank)->driver != &bflb_isp_flash) {
+		command_print(cmd, "flash bank %s is not a bflb_isp bank", (*bank)->name);
+		return ERROR_FLASH_BANK_INVALID;
+	}
+	*b = (*bank)->driver_priv;
+	return bflb_isp_auto_probe(*bank);
+}
+
+static int device_failure(struct command_invocation *cmd, struct bflb_isp_bank *b, int retval)
+{
+	if (b->device_error)
+		command_print(cmd, "device error 0x%04x", b->device_error);
+	b->device_error = 0;
+	return retval;
+}
+
+static int dump_command(struct command_invocation *cmd, uint8_t op, uint32_t addr, uint32_t len)
+{
+	struct flash_bank *bank;
+	struct bflb_isp_bank *b;
+	int retval = command_bank(cmd, &bank, &b);
+	if (retval != ERROR_OK)
+		return retval;
+	if (len > BFLB_ISP_HEX_MAX) {
+		command_print(cmd, "at most %u bytes", BFLB_ISP_HEX_MAX);
+		return ERROR_COMMAND_ARGUMENT_INVALID;
+	}
+	uint8_t req[BFLB_ISP_ADDR_LEN_SIZE];
+	uint8_t data[BFLB_ISP_HEX_MAX];
+	uint32_t got = 0;
+	bflb_isp_put_u32(req, addr);
+	bflb_isp_put_u32(req + BFLB_ISP_WORD_SIZE, len);
+	retval = command(b, op, req, sizeof(req), data, &got, len);
+	if (retval != ERROR_OK)
+		return device_failure(cmd, b, retval);
+	print_hex(cmd, data, got);
+	return ERROR_OK;
+}
+
+COMMAND_HANDLER(bflb_isp_handle_read_mem)
+{
+	if (CMD_ARGC != 3)
+		return ERROR_COMMAND_SYNTAX_ERROR;
+	uint32_t addr, len;
+	COMMAND_PARSE_NUMBER(u32, CMD_ARGV[1], addr);
+	COMMAND_PARSE_NUMBER(u32, CMD_ARGV[2], len);
+	return dump_command(CMD, BFLB_ISP_CMD_MEM_READ, addr, len);
+}
+
+COMMAND_HANDLER(bflb_isp_handle_read_status_reg)
+{
+	if (CMD_ARGC != 3)
+		return ERROR_COMMAND_SYNTAX_ERROR;
+	uint32_t reg_cmd, len;
+	COMMAND_PARSE_NUMBER(u32, CMD_ARGV[1], reg_cmd);
+	COMMAND_PARSE_NUMBER(u32, CMD_ARGV[2], len);
+	struct flash_bank *bank;
+	struct bflb_isp_bank *b;
+	int retval = command_bank(CMD, &bank, &b);
+	if (retval != ERROR_OK)
+		return retval;
+	uint8_t req[BFLB_ISP_STATUS_READ_SIZE];
+	uint8_t value[BFLB_ISP_STATUS_REG_MAX_LEN];
+	uint32_t got = 0;
+	bflb_isp_put_u32(req, reg_cmd);
+	bflb_isp_put_u32(req + BFLB_ISP_WORD_SIZE, len);
+	retval = command(b, BFLB_ISP_CMD_FLASH_READ_STATUS_REG, req, sizeof(req), value, &got, sizeof(value));
+	if (retval != ERROR_OK)
+		return device_failure(CMD, b, retval);
+	print_hex(CMD, value, got);
+	return ERROR_OK;
+}
+
+COMMAND_HANDLER(bflb_isp_handle_write_status_reg)
+{
+	if (CMD_ARGC != 4)
+		return ERROR_COMMAND_SYNTAX_ERROR;
+	uint32_t reg_cmd, len, value;
+	COMMAND_PARSE_NUMBER(u32, CMD_ARGV[1], reg_cmd);
+	COMMAND_PARSE_NUMBER(u32, CMD_ARGV[2], len);
+	COMMAND_PARSE_NUMBER(u32, CMD_ARGV[3], value);
+	struct flash_bank *bank;
+	struct bflb_isp_bank *b;
+	int retval = command_bank(CMD, &bank, &b);
+	if (retval != ERROR_OK)
+		return retval;
+	uint8_t req[BFLB_ISP_STATUS_WRITE_SIZE];
+	bflb_isp_put_u32(req, reg_cmd);
+	bflb_isp_put_u32(req + BFLB_ISP_WORD_SIZE, len);
+	bflb_isp_put_u32(req + 2 * BFLB_ISP_WORD_SIZE, value);
+	retval = command(b, BFLB_ISP_CMD_FLASH_WRITE_STATUS_REG, req, sizeof(req), NULL, NULL, 0);
+	return retval == ERROR_OK ? ERROR_OK : device_failure(CMD, b, retval);
+}
+
+static const struct command_registration bflb_isp_exec_command_handlers[] = {
+	{ .name = "read_mem", .handler = bflb_isp_handle_read_mem, .mode = COMMAND_EXEC,
+		.usage = "bank_id address length", .help = "read chip RAM through the stub" },
+	{ .name = "read_status_reg", .handler = bflb_isp_handle_read_status_reg, .mode = COMMAND_EXEC,
+		.usage = "bank_id command length", .help = "read a flash status register" },
+	{ .name = "write_status_reg", .handler = bflb_isp_handle_write_status_reg, .mode = COMMAND_EXEC,
+		.usage = "bank_id command length value", .help = "write a flash status register" },
+	COMMAND_REGISTRATION_DONE
+};
+
+static const struct command_registration bflb_isp_command_handlers[] = {
+	{ .name = "bflb_isp", .mode = COMMAND_ANY, .help = "bflb_isp flash command group", .usage = "",
+		.chain = bflb_isp_exec_command_handlers },
+	COMMAND_REGISTRATION_DONE
+};
+
 const struct flash_driver bflb_isp_flash = {
 	.name = "bflb_isp",
+	.commands = bflb_isp_command_handlers,
 	.flash_bank_command = bflb_isp_flash_bank_command,
+	.erase = bflb_isp_erase,
+	.write = bflb_isp_write,
 	.read = bflb_isp_read,
 	.probe = bflb_isp_probe,
 	.auto_probe = bflb_isp_auto_probe,

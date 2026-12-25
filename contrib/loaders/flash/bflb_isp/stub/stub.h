@@ -19,7 +19,14 @@ struct stub_platform {
 	void *ctx;
 	enum stub_result (*flash_set_para)(void *ctx, uint32_t pin_cfg, const uint8_t *sflash_cfg);
 	enum stub_result (*flash_jedec_id)(void *ctx, uint8_t id[BFLB_ISP_JEDEC_ID_SIZE]);
+	uint32_t (*flash_sector_size)(void *ctx);
+	enum stub_result (*flash_erase_sector)(void *ctx, uint32_t addr);
+	enum stub_result (*flash_chip_erase)(void *ctx);
+	enum stub_result (*flash_program)(void *ctx, uint32_t addr, const uint8_t *data, uint32_t len);
 	enum stub_result (*flash_read)(void *ctx, uint32_t addr, uint8_t *data, uint32_t len);
+	enum stub_result (*flash_read_status)(void *ctx, uint8_t cmd, uint8_t *value, uint32_t len);
+	enum stub_result (*flash_write_status)(void *ctx, uint8_t cmd, const uint8_t *value, uint32_t len);
+	enum stub_result (*mem_read)(void *ctx, uint32_t addr, uint8_t *data, uint32_t len);
 	void (*reset)(void *ctx);
 	void (*send)(void *ctx, const uint8_t *data, uint32_t len);
 };
