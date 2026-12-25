@@ -330,7 +330,7 @@ int svf_add_statemove(enum tap_state state_to)
 		if ((svf_statemoves[index_var].from == state_from)
 				&& (svf_statemoves[index_var].to == state_to)) {
 			if (svf_nil)
-				return ERROR_OK;
+				continue;
 						/* recorded path includes current state ... avoid
 						 *extra TCKs! */
 			if (svf_statemoves[index_var].num_of_moves > 1)
