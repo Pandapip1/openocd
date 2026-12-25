@@ -10062,6 +10062,20 @@ Useful in connection with script files
 (@command{script} command and @command{target_name} configuration).
 @end deffn
 
+@deffn {Command} {thread_realtime} period_us computation_us
+Put the main thread under realtime scheduling for the rest of the session:
+it asks for @var{computation_us} microseconds of CPU time in every
+@var{period_us} microseconds and finishes each burst before its period ends.
+For a loop that runs a scan taking @var{work} microseconds and then sleeps
+@var{sleep}, use @var{work} for the computation and @var{work} + @var{sleep}
+for the period. This keeps timed captures from being starved by other
+processes on a busy host.
+
+Implemented on macOS (Mach @code{THREAD_TIME_CONSTRAINT_POLICY}). On other
+platforms, and whenever the system refuses, the command fails and so does the
+configuration that ran it.
+@end deffn
+
 @deffn {Command} {shutdown} [@option{error} | exit_status_code]
 Close the OpenOCD server, disconnecting all clients (GDB, telnet and
 others). Then the OpenOCD process quits.

@@ -9,6 +9,7 @@ noinst_LTLIBRARIES += %D%/libhelper.la
 	%D%/time_support_common.c \
 	%D%/configuration.c \
 	%D%/log.c \
+	%D%/realtime.c \
 	%D%/command.c \
 	%D%/crc32.c \
 	%D%/time_support.c \
@@ -28,6 +29,7 @@ noinst_LTLIBRARIES += %D%/libhelper.la
 	%D%/util.h \
 	%D%/types.h \
 	%D%/log.h \
+	%D%/realtime.h \
 	%D%/command.h \
 	%D%/crc32.h \
 	%D%/time_support.h \

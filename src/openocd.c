@@ -22,6 +22,7 @@
 #include <helper/util.h>
 #include <helper/configuration.h>
 #include <helper/crc32.h>
+#include <helper/realtime.h>
 #include <flash/nor/core.h>
 #include <flash/nand/core.h>
 #include <pld/pld.h>
@@ -239,6 +240,7 @@ static int (* const command_registrants[])(struct command_context *cmd_ctx_value
 	server_register_commands,
 	gdb_register_commands,
 	log_register_commands,
+	realtime_register_commands,
 	rtt_server_register_commands,
 	transport_register_commands,
 	adapter_register_commands,
