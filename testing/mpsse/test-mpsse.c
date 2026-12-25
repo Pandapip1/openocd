@@ -21,6 +21,9 @@ int debug_level = LOG_LVL_INFO;
  * SIM_STEP_MS each time, so the tests do not depend on the speed of the host.
  */
 #define SIM_STEP_MS		1
+#define FTDI_STATUS_BYTES	2
+#define FTDI_STATUS_0		0x01
+#define FTDI_STATUS_1		0x60
 #define SIM_MAX_POLLS		100000
 
 static int64_t sim_now_ms;
@@ -67,6 +70,7 @@ static struct {
 	enum sim_event event;
 	unsigned int polls;
 	int64_t read_submitted_ms;
+	bool status_only;
 } sim;
 
 static void sim_reset(enum sim_event event)
@@ -108,9 +112,11 @@ int libusb_cancel_transfer(struct libusb_transfer *transfer)
 
 /*
  * The device accepts every write at once and never answers a read, which
- * times out after the timeout of its transfer. Time passes in steps of
- * SIM_STEP_MS. A transfer that was cancelled is reported as cancelled. After
- * an event error the device is gone and takes no more transfers.
+ * times out after the timeout of its transfer. In status-only mode it answers
+ * every read at once with the two status bytes of an FTDI packet and no data.
+ * Time passes in steps of SIM_STEP_MS. A transfer that was cancelled is
+ * reported as cancelled. After an event error the device is gone and takes no
+ * more transfers.
  */
 int libusb_handle_events_timeout_completed(libusb_context *ctx, struct timeval *tv, int *completed)
 {
@@ -145,6 +151,13 @@ int libusb_handle_events_timeout_completed(libusb_context *ctx, struct timeval *
 		sim.read_transfer = NULL;
 		t->status = LIBUSB_TRANSFER_CANCELLED;
 		t->actual_length = 0;
+		t->callback(t);
+	} else if (t && sim.status_only) {
+		sim.read_transfer = NULL;
+		t->buffer[0] = FTDI_STATUS_0;
+		t->buffer[1] = FTDI_STATUS_1;
+		t->status = LIBUSB_TRANSFER_COMPLETED;
+		t->actual_length = FTDI_STATUS_BYTES;
 		t->callback(t);
 	} else if (t && sim_now_ms - sim.read_submitted_ms >= t->timeout) {
 		sim.read_transfer = NULL;
@@ -264,10 +277,63 @@ static void test_stalled_read_times_out(void)
 	ctx_free(ctx);
 }
 
+#define STALL_FREQUENCY_HZ	10000
+#define MS_PER_S		1000
+
+/*
+ * Polls from the start of the flush to its end, besides the time allowed:
+ * the first poll completes the write, which counts as progress, the watchdog
+ * fires at the first poll after more than the allowed time, and the next poll
+ * reports the cancelled transfers.
+ */
+#define WATCHDOG_POLLS		3
+
+static void status_only_flush(int frequency, int64_t expected_ms)
+{
+	struct mpsse_ctx *ctx = ctx_new(LARGE_BUFFER_SIZE, READ_TIMEOUT_MS);
+	uint8_t out[STALL_BYTES] = { 0 };
+	uint8_t in[STALL_BYTES];
+
+	sim_reset(SIM_NONE);
+	sim.status_only = true;
+	int actual = mpsse_set_frequency(ctx, frequency);
+	CHECK(actual >= 0, "frequency %d not accepted", frequency);
+	mpsse_clock_data(ctx, out, 0, in, 0, STALL_CLOCKS, 0);
+	CHECK(ctx->retval == ERROR_OK, "queueing failed");
+
+	if (frequency)
+		expected_ms += STALL_CLOCKS * MS_PER_S / actual;
+	expected_ms += WATCHDOG_POLLS * SIM_STEP_MS;
+
+	int64_t start = timeval_ms();
+	int retval = mpsse_flush(ctx);
+	int64_t elapsed = timeval_ms() - start;
+
+	CHECK(retval == ERROR_TIMEOUT_REACHED, "flush returned %d", retval);
+	CHECK(elapsed == expected_ms,
+		"gave up after %" PRId64 " ms at %d Hz, expected %" PRId64 " ms",
+		elapsed, frequency, expected_ms);
+	CHECK(ctx->write_count == 0 && ctx->read_count == 0, "buffers not purged");
+
+	ctx_free(ctx);
+}
+
+static void test_status_only_flush_at_fixed_frequency(void)
+{
+	status_only_flush(STALL_FREQUENCY_HZ, READ_TIMEOUT_MS);
+}
+
+static void test_status_only_flush_with_adaptive_clocking(void)
+{
+	status_only_flush(0, READ_TIMEOUT_MS);
+}
+
 int main(void)
 {
 	test_flush_failure_inside_a_command();
 	test_stalled_read_times_out();
+	test_status_only_flush_at_fixed_frequency();
+	test_status_only_flush_with_adaptive_clocking();
 
 	if (failures)
 		return EXIT_FAILURE;
