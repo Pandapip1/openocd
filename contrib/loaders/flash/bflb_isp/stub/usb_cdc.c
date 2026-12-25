@@ -80,6 +80,7 @@ void usb_cdc_init(struct usb_cdc *u)
 	u->rx_tail = 0;
 	u->tx_head = 0;
 	u->tx_tail = 0;
+	u->zlp_due = false;
 	u->bus_reset = false;
 	u->ep0 = USB_EP0_IDLE;
 	u->ep0_got = 0;
@@ -163,13 +164,19 @@ static void service_tx(struct usb_cdc *u)
 	if (!epx_free(BL702_USB_EP2_CONFIG))
 		return;
 	uint32_t avail = ring_used(u->tx_head, u->tx_tail, USB_CDC_TX_RING);
-	if (avail == 0)
+	if (avail == 0) {
+		if (u->zlp_due) {
+			u->zlp_due = false;
+			epx_arm(BL702_USB_EP2_CONFIG);
+		}
 		return;
+	}
 	uint32_t n = avail < USB_FS_MAX_PACKET ? avail : USB_FS_MAX_PACKET;
 	for (uint32_t i = 0; i < n; i++) {
 		hal_write32(BL702_USB_EP2_TX_FIFO_WDATA, u->tx[u->tx_tail]);
 		u->tx_tail = (u->tx_tail + 1) % USB_CDC_TX_RING;
 	}
+	u->zlp_due = n == USB_FS_MAX_PACKET;
 	epx_arm(BL702_USB_EP2_CONFIG);
 }
 

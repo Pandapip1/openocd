@@ -83,6 +83,7 @@ struct usb_cdc {
 	uint8_t tx[USB_CDC_TX_RING];
 	uint32_t tx_head;
 	uint32_t tx_tail;
+	bool zlp_due;
 	bool bus_reset;
 };
 

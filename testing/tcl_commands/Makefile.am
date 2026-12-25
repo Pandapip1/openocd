@@ -10,7 +10,8 @@ TESTS += \
 	test-bflb-isp-read.cfg \
 	test-bflb-isp-write.cfg \
 	test-bflb-isp-verify.cfg \
-	test-bflb-isp-mac.cfg
+	test-bflb-isp-mac.cfg \
+	test-bflb-isp-usb.cfg
 endif
 
 EXTRA_DIST = utils.tcl bflb-isp-sim.tcl bflb-isp-5a-4k.bin $(TESTS)
